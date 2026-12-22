@@ -177,7 +177,7 @@
             </Border>
 
             <TextBlock Grid.Row="2"
-                       Text="Offline foundation • Sample data enabled by default • No market-data requests are made"
+                       Text="Synthetic sample mode by default • Marketstack data is end-of-day, not real-time • Requests are user initiated"
                        Foreground="{StaticResource MutedTextBrush}"
                        FontSize="11"
                        Margin="4,12,0,0" />

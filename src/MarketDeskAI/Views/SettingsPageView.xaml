@@ -10,7 +10,7 @@
                        FontSize="18"
                        FontWeight="SemiBold"
                        Foreground="#172033" />
-            <TextBlock Text="Preferences are stored locally. Sample mode keeps this foundation useful without network access."
+            <TextBlock Text="Sample mode works without network access. The mode takes effect immediately; save preferences to keep it on restart."
                        Foreground="#64748B"
                        TextWrapping="Wrap"
                        Margin="0,6,0,20" />
@@ -45,10 +45,15 @@
                                  Height="130"
                                  Margin="0,12,0,0" />
 
-            <TextBlock Text="API credentials are intentionally not configured in this phase. The credential store is a separate Windows DPAPI-backed service."
+            <TextBlock Text="Marketstack API key" FontSize="18" FontWeight="SemiBold" Foreground="#172033" Margin="0,12,0,6" />
+            <TextBlock Text="Saved with Windows DPAPI for this Windows user. Saving a key does not make a request."
                        Foreground="#64748B"
-                       TextWrapping="Wrap"
-                       Margin="0,12,0,0" />
+                       TextWrapping="Wrap" />
+            <PasswordBox x:Name="MarketstackKey" Margin="0,10,0,8" Height="32" />
+            <StackPanel Orientation="Horizontal">
+                <Button Content="Save key" Click="SaveKey_Click" Padding="12,6" Margin="0,0,8,0" />
+                <Button Content="Remove saved key" Click="RemoveKey_Click" Padding="12,6" />
+            </StackPanel>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

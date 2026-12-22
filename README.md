@@ -1,6 +1,6 @@
 # MarketDeskAI
 
-A Windows WPF MVVM stock explorer foundation built with .NET 11. The application provides navigation, local preferences, a Windows-protected credential store, and placeholder views. It starts offline and makes no requests to Marketstack, AI providers, or other network services.
+A Windows WPF MVVM stock explorer built with .NET 11. Its market-data MVP supports ticker lookup and end-of-day history with tables and charts. It starts in synthetic sample mode without credentials or network access.
 
 ## Requirements
 
@@ -17,18 +17,28 @@ dotnet test .\MarketDeskAI.sln
 dotnet run --project .\src\MarketDeskAI\MarketDeskAI.csproj
 ```
 
-Startup is configured not to require credentials or network access. Sample mode is enabled by default. Settings can be changed in the Settings view and are saved to `%LOCALAPPDATA%\MarketDeskAI\settings.json`. A credential-storage service is available for future provider setup; the current UI does not accept or configure API keys.
+Startup requires no credentials or network access. In **Ticker Search**, search for `DEMO` or `EXAMPLE`, select a result, and load details and history. These prices are synthetic, not market quotes. Search, detail, and history buttons use cached data if available; refresh buttons explicitly request fresh data. Next-page buttons request only one additional page. The history table and charts show the current page.
+
+Marketstack history is scoped to the selected ticker and exchange MIC so listings with the same symbol are not mixed. If a listing has no exchange MIC, the app cannot safely load its live history.
+
+To use Marketstack, enter your own key in **Settings**, save it, and uncheck sample mode. The selection applies immediately; save preferences to retain it after restart. Saving a key does not test the connection. Network requests occur only when you explicitly load or refresh data not already in the cache. Marketstack authenticates using a query-string key; the application does not log request URLs or provider error bodies. Protect external network traces because they may contain the key.
+
+The Free plan was reported by the user to include EOD/history and ticker information. It is for non-commercial use and is limited to one year of history and 100 requests per month; verify current terms and your account's actual entitlement and usage with Marketstack. No live request or API-level entitlement check was performed during development. Data is end-of-day, not real-time or investment advice.
+
+Preferences are stored in `%LOCALAPPDATA%\MarketDeskAI\settings.json`; cached results and their retrieval timestamps are in `MarketCache` alongside it. Cached data older than 24 hours is marked stale and is never refreshed automatically. The history table also shows each provider data timestamp. Refresh failures leave previously displayed data in place and report that it may be stale.
+
+The request ledger in `%LOCALAPPDATA%\MarketDeskAI\request-budget.json` reserves one request before every Marketstack call, including failed or cancelled calls, and blocks further calls after 100 in a UTC calendar month. Its display is a **local estimate**, not the provider's authoritative balance: other applications, other Windows users, existing account usage, different provider billing periods, and deleted/reset local files are not tracked. Check the provider dashboard before relying on it.
 
 ## Solution structure
 
 | Project | Responsibility |
 |---|---|
-| `src/MarketDeskAI.Services` | Framework-independent shared model/service-contract boundary for market/business types and rules, not UI or infrastructure. It currently holds settings and navigation definitions; it has no project/package dependencies, and Core depends on it. |
-| `src/MarketDeskAI.Core` | Use cases, navigation, view models, commands, and settings/credential interfaces, with persistence and Windows DPAPI implementations under `Infrastructure`. Targets `net11.0`, references Services, and owns the `System.Security.Cryptography.ProtectedData` package dependency. |
-| `src/MarketDeskAI` | WPF presentation/startup project: XAML views, window, UI composition, and dependency injection. Targets `net11.0-windows10.0.19041` and consumes Core. Views bind to view models and do not call HTTP, storage, or AI services directly. |
-| `src/MarketDeskAI.Tests` | Navigation, shell, settings, persistence, DPAPI, and task-runner tests, including the WPF dispatcher adapter. |
+| `src/MarketDeskAI.Services` | Framework-independent shared models and service contracts. |
+| `src/MarketDeskAI.Core` | Marketstack client, cache and request ledger; sample data; navigation, view models, commands, settings and Windows DPAPI infrastructure. |
+| `src/MarketDeskAI` | WPF views, ScottPlot charts, window and dependency injection. Views do not call HTTP or storage directly. |
+| `src/MarketDeskAI.Tests` | Mocked HTTP, market-data workflow, navigation, settings, persistence, DPAPI, and dispatcher tests. |
 
-Dependency direction is `MarketDeskAI -> Core -> Services`, with Tests referencing MarketDeskAI (to test the WPF dispatcher adapter), Core, and Services. Services has no project or package dependencies; Core targets `net11.0` and owns the `System.Security.Cryptography.ProtectedData` dependency, while the app targets `net11.0-windows10.0.19041` for WPF. The DPAPI implementation is Windows-only. The shell exposes eleven routes: Dashboard, Market Overview, Ticker Search, Watchlists, Portfolio, Compare, Alerts, News & Events, AI Assistant, Data Sources, and Settings. Every route has a dedicated ViewModel and WPF View type. The ten feature routes reuse a shared placeholder layout and remain feature-free; Settings has its own local-preferences view. All pages use a shared loading/empty/error state presentation.
+Dependency direction is `MarketDeskAI -> Core -> Services`, with Tests referencing each project. Core targets `net11.0`, while the app targets `net11.0-windows10.0.19041` for WPF. The DPAPI implementation is Windows-only. Ticker Search and Settings are implemented; other feature routes remain placeholders.
 
 ### Task execution and UI dispatch
 
@@ -58,5 +68,6 @@ Credential data is encrypted with Windows DPAPI using the current-user scope and
 
 ## Current limitations
 
-- No Marketstack, OpenRouter, or Ollama requests are made; the project needs no API keys to start.
-- Pages are placeholders, not market-data, portfolio, alert, news, or assistant features.
+- Marketstack responses and account entitlements have not been verified with a live key. Provider response or plan changes may require updates.
+- The local request count is not synchronized with Marketstack, and historical paging displays one page at a time.
+- Dashboard, watchlists, portfolio, comparison, alerts, reference data, news, and assistant features remain placeholders.

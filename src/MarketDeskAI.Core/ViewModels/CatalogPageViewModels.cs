@@ -14,13 +14,6 @@ public sealed class MarketOverviewPageViewModel : PlaceholderPageViewModel
     }
 }
 
-public sealed class TickerSearchPageViewModel : PlaceholderPageViewModel
-{
-    public TickerSearchPageViewModel() : base("ticker-search")
-    {
-    }
-}
-
 public sealed class WatchlistsPageViewModel : PlaceholderPageViewModel
 {
     public WatchlistsPageViewModel() : base("watchlists")

@@ -8,10 +8,6 @@ public sealed class MarketOverviewPageView : PlaceholderPageView
 {
 }
 
-public sealed class TickerSearchPageView : PlaceholderPageView
-{
-}
-
 public sealed class WatchlistsPageView : PlaceholderPageView
 {
 }

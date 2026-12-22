@@ -1,5 +1,6 @@
 using MarketDeskAI.Core.Abstractions;
 using MarketDeskAI.Core.Infrastructure.Concurrency;
+using MarketDeskAI.Core.Infrastructure.MarketData;
 using MarketDeskAI.Core.Infrastructure.Security;
 using MarketDeskAI.Core.Infrastructure.Settings;
 using MarketDeskAI.Core.Navigation;
@@ -26,6 +27,11 @@ public partial class App : System.Windows.Application
                 services.AddSingleton<TaskRunner>();
                 services.AddSingleton<ISettingsStore, JsonSettingsStore>();
                 services.AddSingleton<ICredentialStore, WindowsDpapiCredentialStore>();
+                services.AddSingleton<RequestBudget>();
+                services.AddSingleton(_ => new System.Net.Http.HttpClient());
+                services.AddSingleton<IMarketDataClient, MarketstackClient>();
+                services.AddSingleton<SampleMarketDataClient>();
+                services.AddSingleton<MarketDataService>();
                 services.AddSingleton<INavigationService, NavigationService>();
                 services.AddSingleton<SettingsPageViewModel>();
                 services.AddSingleton<PageViewModel, DashboardPageViewModel>();
