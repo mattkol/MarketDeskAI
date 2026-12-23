@@ -2,19 +2,58 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:plot="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF">
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <ProgressBar x:Name="TaskProgress" Height="4" Minimum="0" Maximum="1"
+                     IsIndeterminate="{Binding IsProgressIndeterminate}"
+                     Value="{Binding ProgressValue, Mode=OneWay}"
+                     Visibility="{Binding IsBusy, Converter={StaticResource BooleanToVisibilityConverter}}"
+                     Margin="20,8,20,0" />
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="20">
             <TextBlock Text="{Binding ModeStatus}" FontWeight="SemiBold" Margin="0,0,0,8" />
-            <TextBlock Text="Search uses cached results when available; Refresh requests the provider again. Next page is a separate request."
+            <TextBlock Text="A cached catalog is restored when available. Otherwise, select Browse symbols to load it. Each uncached Marketstack page can use one request. To refresh the catalog, clear the field and select Refresh search."
                        TextWrapping="Wrap" Foreground="#475569" />
+            <TextBlock Text="Enter a symbol to search, or browse and choose a listing from the current results page."
+                       TextWrapping="Wrap" Foreground="#475569" Margin="0,6,0,0" />
             <WrapPanel Margin="0,10">
-                <TextBox Width="180" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0" />
-                <Button Content="Search" Command="{Binding SearchCommand}" Padding="12,5" Margin="0,0,6,0" />
-                <Button Content="Refresh search" Command="{Binding RefreshSearchCommand}" Padding="12,5" Margin="0,0,6,0" />
-                <Button Content="Next results" Command="{Binding NextSearchCommand}" IsEnabled="{Binding SearchHasNext}" Padding="12,5" />
+                <ComboBox x:Name="SymbolPicker" Width="220" IsEditable="True" IsTextSearchEnabled="False"
+                          ItemsSource="{Binding Results}" SelectedItem="{Binding SelectedTicker}"
+                          TextSearch.TextPath="Symbol" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
+                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                          AutomationProperties.Name="Symbol search"
+                          ToolTip="Type a symbol or choose a listing from the loaded results."
+                          Margin="0,0,8,0">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{Binding Symbol}" FontWeight="SemiBold" />
+                                <TextBlock Text="  (" />
+                                <TextBlock Text="{Binding Exchange, TargetNullValue=No exchange}" />
+                                <TextBlock Text=")" />
+                                <TextBlock Text=" - " />
+                                <TextBlock Text="{Binding Name}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+                <Button Content="Search" Command="{Binding SearchCommand}" Padding="12,5" Margin="0,0,6,0"
+                        ToolTip="Find listings matching the entered symbol, using cached results when available." ToolTipService.ShowOnDisabled="True" />
+                <Button x:Name="BrowseSymbols" Content="Browse symbols" Command="{Binding BrowseCommand}" Padding="12,5" Margin="0,0,6,0"
+                        ToolTip="Load the first page of available symbols; an uncached page may use a request." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Refresh search" Command="{Binding RefreshSearchCommand}" Padding="12,5" Margin="0,0,6,0"
+                        ToolTip="Reload the current search from the selected data source." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Next results" Command="{Binding NextSearchCommand}" IsEnabled="{Binding SearchHasNext}" Padding="12,5"
+                        ToolTip="Load the next results page when one is available." ToolTipService.ShowOnDisabled="True" />
             </WrapPanel>
-            <DataGrid ItemsSource="{Binding Results}" SelectedItem="{Binding SelectedTicker}"
-                      AutoGenerateColumns="False" IsReadOnly="True" Height="140" SelectionMode="Single">
+            <TextBlock x:Name="SearchOperationStatus" Text="{Binding Status}" TextWrapping="Wrap" Foreground="#334155" Margin="0,0,0,4" />
+            <DataGrid x:Name="TickerResults" ItemsSource="{Binding Results}" SelectedItem="{Binding SelectedTicker}"
+                      AutoGenerateColumns="False" IsReadOnly="True" Height="140" SelectionMode="Single"
+                      ToolTip="Select a listing, including its exchange, for details or history."
+                      AutomationProperties.Name="Ticker search results">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Symbol" Binding="{Binding Symbol}" Width="100" />
                     <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*" />
@@ -23,8 +62,10 @@
             </DataGrid>
             <TextBlock Text="{Binding SearchStatus}" TextWrapping="Wrap" Foreground="#64748B" Margin="0,5,0,0" />
             <WrapPanel Margin="0,10">
-                <Button Content="Load ticker details" Command="{Binding DetailCommand}" Padding="12,5" Margin="0,0,6,0" />
-                <Button Content="Refresh details" Command="{Binding RefreshDetailCommand}" Padding="12,5" />
+                <Button Content="Load ticker details" Command="{Binding DetailCommand}" Padding="12,5" Margin="0,0,6,0"
+                        ToolTip="Load details for the selected ticker, using cached data when available." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Refresh details" Command="{Binding RefreshDetailCommand}" Padding="12,5"
+                        ToolTip="Reload details for the selected ticker from the data source." ToolTipService.ShowOnDisabled="True" />
             </WrapPanel>
             <TextBlock TextWrapping="Wrap">
                 <Run Text="{Binding Detail.Symbol}" /><Run Text="  " /><Run Text="{Binding Detail.Name}" />
@@ -34,22 +75,35 @@
             </TextBlock>
             <TextBlock Text="{Binding DetailStatus}" TextWrapping="Wrap" Foreground="#64748B" Margin="0,5,0,0" />
             <WrapPanel Margin="0,14,0,8">
-                <TextBlock Text="From " VerticalAlignment="Center" /><DatePicker SelectedDate="{Binding From}" Width="130" Margin="0,0,8,0" />
-                <TextBlock Text="To " VerticalAlignment="Center" /><DatePicker SelectedDate="{Binding To}" Width="130" Margin="0,0,8,0" />
-                <Button Content="Load history" Command="{Binding HistoryCommand}" Padding="12,5" Margin="0,0,6,0" />
-                <Button Content="Refresh history" Command="{Binding RefreshHistoryCommand}" Padding="12,5" Margin="0,0,6,0" />
-                <Button Content="Next history page" Command="{Binding NextHistoryCommand}" IsEnabled="{Binding HistoryHasNext}" Padding="12,5" />
+                <TextBlock Text="From " VerticalAlignment="Center" /><DatePicker SelectedDate="{Binding From}" Width="130" Margin="0,0,8,0"
+                    ToolTip="Choose the first date for end-of-day history." AutomationProperties.Name="History start date" />
+                <TextBlock Text="To " VerticalAlignment="Center" /><DatePicker SelectedDate="{Binding To}" Width="130" Margin="0,0,8,0"
+                    ToolTip="Choose the last date for end-of-day history." AutomationProperties.Name="History end date" />
+                <Button Content="Load history" Command="{Binding HistoryCommand}" Padding="12,5" Margin="0,0,6,0"
+                        ToolTip="Load history for the selected listing and date range." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Refresh history" Command="{Binding RefreshHistoryCommand}" Padding="12,5" Margin="0,0,6,0"
+                        ToolTip="Reload history for the selected listing and date range." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Next history page" Command="{Binding NextHistoryCommand}" IsEnabled="{Binding HistoryHasNext}" Padding="12,5"
+                        ToolTip="Load the next history page when one is available." ToolTipService.ShowOnDisabled="True" />
             </WrapPanel>
             <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Foreground="#334155" Margin="0,4" />
             <TextBlock Text="{Binding BudgetStatus}" TextWrapping="Wrap" Foreground="#64748B" Margin="0,0,0,8" />
-            <Button Content="Check local usage (no request)" Command="{Binding CheckUsageCommand}" HorizontalAlignment="Left" Padding="8,4" Margin="0,0,0,8" />
-            <TextBlock Text="{Binding HistoryStatus}" TextWrapping="Wrap" Foreground="#64748B" Margin="0,0,0,8" />
-            <TextBlock Text="Close price" FontWeight="SemiBold" />
-            <plot:WpfPlot x:Name="PricePlot" Height="200" />
-            <TextBlock Text="Volume" FontWeight="SemiBold" Margin="0,8,0,0" />
-            <plot:WpfPlot x:Name="VolumePlot" Height="160" />
+            <Button Content="Check local usage (no request)" Command="{Binding CheckUsageCommand}" HorizontalAlignment="Left" Padding="8,4" Margin="0,0,0,8"
+                    ToolTip="Read this app's local request estimate without contacting Marketstack." ToolTipService.ShowOnDisabled="True" />
+            <TextBlock x:Name="HistorySourceStatus" Text="{Binding HistoryStatus}" TextWrapping="Wrap" Foreground="#64748B" Margin="0,0,0,8" />
+            <TextBlock Text="Daily price · Open / High / Low / Close" FontWeight="SemiBold" />
+            <TextBlock Text="Green: close at or above open · Red: close below open" Foreground="#64748B" FontSize="11" />
+            <TextBlock x:Name="PriceChartMessage" Foreground="#64748B" TextWrapping="Wrap" Margin="0,3,0,0" />
+            <plot:WpfPlot x:Name="PricePlot" Height="260" MouseWheel="OnPlotMouseWheel" ToolTip="Candles show open, high, low and close. Drag to pan and use the mouse wheel to zoom."
+                          AutomationProperties.Name="Daily OHLC candlestick chart" />
+            <TextBlock Text="Daily volume (reported units)" FontWeight="SemiBold" Margin="0,10,0,0" />
+            <TextBlock x:Name="VolumeChartMessage" Foreground="#64748B" TextWrapping="Wrap" Margin="0,3,0,0" />
+            <plot:WpfPlot x:Name="VolumePlot" Height="210" MouseWheel="OnPlotMouseWheel" ToolTip="Bars show reported daily volume. Drag to pan and use the mouse wheel to zoom."
+                          AutomationProperties.Name="Volume chart" />
             <TextBlock Text="EOD history (current page)" FontWeight="SemiBold" Margin="0,12,0,6" />
-            <DataGrid ItemsSource="{Binding History}" AutoGenerateColumns="False" IsReadOnly="True" Height="240">
+            <DataGrid ItemsSource="{Binding History}" AutoGenerateColumns="False" IsReadOnly="True" Height="240"
+                      ToolTip="Review end-of-day data for the current history page."
+                      AutomationProperties.Name="End-of-day history">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Date / time" Binding="{Binding Date}" Width="*" />
                     <DataGridTextColumn Header="Open" Binding="{Binding Open}" Width="80" />
@@ -63,4 +117,5 @@
             </DataGrid>
         </StackPanel>
     </ScrollViewer>
+    </Grid>
 </UserControl>

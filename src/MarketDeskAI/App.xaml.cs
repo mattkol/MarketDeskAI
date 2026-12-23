@@ -1,11 +1,12 @@
 using MarketDeskAI.Core.Abstractions;
 using MarketDeskAI.Core.Infrastructure.Concurrency;
-using MarketDeskAI.Core.Infrastructure.MarketData;
 using MarketDeskAI.Core.Infrastructure.Security;
 using MarketDeskAI.Core.Infrastructure.Settings;
 using MarketDeskAI.Core.Navigation;
 using MarketDeskAI.Core.ViewModels;
 using MarketDeskAI.Dispatching;
+using MarketDeskAI.Services.Abstractions;
+using MarketDeskAI.Services.MarketData;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using System.Windows;
@@ -26,12 +27,7 @@ public partial class App : System.Windows.Application
                 services.AddSingleton<IUiDispatcher>(_ => new UIDispatcher(Dispatcher));
                 services.AddSingleton<TaskRunner>();
                 services.AddSingleton<ISettingsStore, JsonSettingsStore>();
-                services.AddSingleton<ICredentialStore, WindowsDpapiCredentialStore>();
-                services.AddSingleton<RequestBudget>();
-                services.AddSingleton(_ => new System.Net.Http.HttpClient());
-                services.AddSingleton<IMarketDataClient, MarketstackClient>();
-                services.AddSingleton<SampleMarketDataClient>();
-                services.AddSingleton<MarketDataService>();
+                AddMarketDataServices(services);
                 services.AddSingleton<INavigationService, NavigationService>();
                 services.AddSingleton<SettingsPageViewModel>();
                 services.AddSingleton<PageViewModel, DashboardPageViewModel>();
@@ -61,6 +57,18 @@ public partial class App : System.Windows.Application
         mainWindow.DataContext = shellViewModel;
         MainWindow = mainWindow;
         mainWindow.Show();
+    }
+
+    internal static void AddMarketDataServices(IServiceCollection services)
+    {
+        services.AddSingleton<ICredentialStore, WindowsDpapiCredentialStore>();
+        services.AddSingleton<RequestBudget>();
+        services.AddSingleton<IRequestBudget>(provider => provider.GetRequiredService<RequestBudget>());
+        services.AddSingleton(_ => new System.Net.Http.HttpClient());
+        services.AddSingleton<IMarketDataClient, MarketstackClient>();
+        services.AddSingleton<SampleMarketDataClient>();
+        services.AddSingleton<MarketDataService>();
+        services.AddSingleton<IMarketDataService>(provider => provider.GetRequiredService<MarketDataService>());
     }
 
     protected override async void OnExit(ExitEventArgs e)

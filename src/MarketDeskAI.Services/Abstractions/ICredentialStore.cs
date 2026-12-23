@@ -1,4 +1,4 @@
-namespace MarketDeskAI.Core.Abstractions;
+namespace MarketDeskAI.Services.Abstractions;
 
 public interface ICredentialStore
 {

@@ -1,4 +1,4 @@
-namespace MarketDeskAI.Core.Infrastructure.MarketData;
+namespace MarketDeskAI.Services.MarketData;
 
 public enum MarketDataError
 {

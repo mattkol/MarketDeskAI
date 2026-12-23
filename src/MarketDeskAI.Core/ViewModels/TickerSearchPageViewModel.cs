@@ -1,7 +1,10 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Security.Cryptography;
 using System.Text.Json;
-using MarketDeskAI.Core.Infrastructure.MarketData;
+using MarketDeskAI.Core.Infrastructure.Concurrency;
+using MarketDeskAI.Services.Abstractions;
+using MarketDeskAI.Services.MarketData;
 using MarketDeskAI.Services.Models;
 using MarketDeskAI.Services.Navigation;
 
@@ -9,9 +12,10 @@ namespace MarketDeskAI.Core.ViewModels;
 
 public sealed class TickerSearchPageViewModel : PageViewModel
 {
-    private readonly MarketDataService _marketData;
+    private readonly IMarketDataService _marketData;
     private readonly SettingsPageViewModel _settings;
-    private readonly RequestBudget _budget;
+    private readonly IRequestBudget _budget;
+    private readonly TaskRunner _taskRunner;
     private string _query = "DEMO";
     private Ticker? _selectedTicker;
     private Ticker? _detail;
@@ -21,6 +25,8 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     private string _historyStatus = "No history loaded.";
     private string _budgetStatus = "Local usage has not been read.";
     private string _searchContext = "";
+    private string _searchQuery = "";
+    private string? _selectedSearchSymbol;
     private string _historyContext = "";
     private int _searchOffset;
     private int _historyOffset;
@@ -30,18 +36,24 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     private DateTime _to = DateTime.UtcNow.Date;
     private IReadOnlyList<EodBar> _history = Array.Empty<EodBar>();
     private bool _busy;
+    private bool _requestInProgress;
+    private int _activeOperations;
+    private double? _progress;
+    private bool _catalogActivated;
+    private int _searchGeneration;
+    private int _queryVersion;
+    private int? _restoredQueryVersion;
 
-    public TickerSearchPageViewModel(MarketDataService marketData, SettingsPageViewModel settings, RequestBudget budget)
+    public TickerSearchPageViewModel(IMarketDataService marketData, SettingsPageViewModel settings, IRequestBudget budget, TaskRunner taskRunner)
         : base(PageCatalog.All.Single(page => page.Id == "ticker-search"))
     {
         _marketData = marketData;
         _settings = settings;
         _budget = budget;
-        _settings.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(SettingsPageViewModel.UseSampleData)) OnPropertyChanged(nameof(ModeStatus));
-        };
+        _taskRunner = taskRunner;
+        _settings.PropertyChanged += OnSettingsChanged;
         SearchCommand = new AsyncRelayCommand(() => SearchAsync(false, false));
+        BrowseCommand = new AsyncRelayCommand(BrowseAsync);
         RefreshSearchCommand = new AsyncRelayCommand(() => SearchAsync(true, false));
         NextSearchCommand = new AsyncRelayCommand(() => SearchAsync(false, true));
         DetailCommand = new AsyncRelayCommand(() => LoadDetailAsync(false));
@@ -49,25 +61,50 @@ public sealed class TickerSearchPageViewModel : PageViewModel
         HistoryCommand = new AsyncRelayCommand(() => LoadHistoryAsync(false, false));
         RefreshHistoryCommand = new AsyncRelayCommand(() => LoadHistoryAsync(true, false));
         NextHistoryCommand = new AsyncRelayCommand(() => LoadHistoryAsync(false, true));
-        CheckUsageCommand = new AsyncRelayCommand(UpdateBudgetAsync);
+        CheckUsageCommand = new AsyncRelayCommand(CheckUsageAsync);
     }
 
-    public string Query { get => _query; set => SetProperty(ref _query, value); }
-    public Ticker? SelectedTicker { get => _selectedTicker; set => SetProperty(ref _selectedTicker, value); }
+    public string Query
+    {
+        get => _query;
+        set
+        {
+            if (!SetProperty(ref _query, value)) return;
+            _queryVersion++;
+            if (!string.Equals(value.Trim(), _selectedSearchSymbol, StringComparison.OrdinalIgnoreCase))
+                _selectedSearchSymbol = null;
+            if (SelectedTicker is not null &&
+                !string.Equals(value.Trim(), SelectedTicker.Symbol, StringComparison.OrdinalIgnoreCase))
+                SelectedTicker = null;
+        }
+    }
+    public Ticker? SelectedTicker
+    {
+        get => _selectedTicker;
+        set
+        {
+            if (SetProperty(ref _selectedTicker, value) && value is not null)
+                _selectedSearchSymbol = value.Symbol;
+        }
+    }
     public Ticker? Detail { get => _detail; private set => SetProperty(ref _detail, value); }
     public string Status { get => _status; private set => SetProperty(ref _status, value); }
     public string SearchStatus { get => _searchStatus; private set => SetProperty(ref _searchStatus, value); }
     public string DetailStatus { get => _detailStatus; private set => SetProperty(ref _detailStatus, value); }
     public string HistoryStatus { get => _historyStatus; private set => SetProperty(ref _historyStatus, value); }
-    public string ModeStatus => _settings.UseSampleData ? "Mode: synthetic offline sample data" : "Mode: Marketstack (requests use your saved key)";
+    public string ModeStatus => _settings.UseSampleData ? "Mode: synthetic offline sample data (DEMO and EXAMPLE only)" : "Mode: Marketstack (requests use your saved key)";
     public string BudgetStatus { get => _budgetStatus; private set => SetProperty(ref _budgetStatus, value); }
     public bool SearchHasNext { get => _searchHasNext; private set => SetProperty(ref _searchHasNext, value); }
     public bool HistoryHasNext { get => _historyHasNext; private set => SetProperty(ref _historyHasNext, value); }
     public DateTime From { get => _from; set => SetProperty(ref _from, value); }
     public DateTime To { get => _to; set => SetProperty(ref _to, value); }
     public IReadOnlyList<EodBar> History { get => _history; private set => SetProperty(ref _history, value); }
+    public bool IsBusy { get => _busy; private set => SetProperty(ref _busy, value); }
+    public bool IsProgressIndeterminate => !_progress.HasValue;
+    public double ProgressValue => _progress.GetValueOrDefault();
     public ObservableCollection<Ticker> Results { get; } = [];
     public AsyncRelayCommand SearchCommand { get; }
+    public AsyncRelayCommand BrowseCommand { get; }
     public AsyncRelayCommand RefreshSearchCommand { get; }
     public AsyncRelayCommand NextSearchCommand { get; }
     public AsyncRelayCommand DetailCommand { get; }
@@ -77,46 +114,230 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     public AsyncRelayCommand NextHistoryCommand { get; }
     public AsyncRelayCommand CheckUsageCommand { get; }
 
-    private async Task SearchAsync(bool refresh, bool next)
+    public Task InitializeCatalogAsync()
+    {
+        if (_catalogActivated) return Task.CompletedTask;
+        _catalogActivated = true;
+        if (Results.Count != 0 || _requestInProgress) return Task.CompletedTask;
+        return RestoreCatalogAsync(++_searchGeneration, _settings.UseSampleData);
+    }
+
+    private async void OnSettingsChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(SettingsPageViewModel.UseSampleData)) return;
+        OnPropertyChanged(nameof(ModeStatus));
+        var generation = ++_searchGeneration;
+        var input = Query;
+        SelectedTicker = null;
+        Results.Clear();
+        Query = input;
+        _selectedSearchSymbol = null;
+        _restoredQueryVersion = null;
+        _searchContext = "";
+        SearchHasNext = false;
+        SearchStatus = "No cached catalog loaded for this mode. Select Browse symbols to load one.";
+        if (_catalogActivated) await RestoreCatalogAsync(generation, _settings.UseSampleData);
+    }
+
+    #region TaskRunner work and UI continuations
+
+    private Task<MarketSnapshot<MarketPage<Ticker>>?> ReadCachedCatalogWorkAsync(bool sample, CancellationToken token) =>
+        _marketData.GetCachedCatalogAsync(sample, token);
+
+    private Task<MarketSnapshot<MarketPage<Ticker>>> SearchTickersWorkAsync(bool sample, string query, int offset, bool refresh, CancellationToken token) =>
+        _marketData.SearchAsync(sample, query, offset, refresh, token);
+
+    private Task<MarketSnapshot<Ticker>> ReadTickerWorkAsync(bool sample, string symbol, bool refresh, CancellationToken token) =>
+        _marketData.GetTickerAsync(sample, symbol, refresh, token);
+
+    private Task<MarketSnapshot<MarketPage<EodBar>>> ReadHistoryWorkAsync(
+        bool sample, string symbol, string? exchange, DateOnly from, DateOnly to, int offset, bool refresh, CancellationToken token) =>
+        _marketData.GetHistoryAsync(sample, symbol, exchange, from, to, offset, refresh, token);
+
+    private Task<int> ReadBudgetWorkAsync(CancellationToken token) => _budget.GetUsedAsync(token);
+
+    private void ApplyCachedCatalogOnUi(MarketSnapshot<MarketPage<Ticker>>? result, int generation, bool sample, int originalQueryVersion)
+    {
+        if (generation != _searchGeneration || sample != _settings.UseSampleData) return;
+        if (result is null)
+        {
+            SearchStatus = "No cached catalog for this mode. Select Browse symbols to load one.";
+            return;
+        }
+
+        var input = Query;
+        var queryUnchanged = originalQueryVersion == _queryVersion;
+        SelectedTicker = null;
+        Results.Clear();
+        foreach (var ticker in result.Data.Items) Results.Add(ticker);
+        Query = input;
+        _selectedSearchSymbol = null;
+        _searchOffset = result.Data.Offset + result.Data.Count;
+        _searchContext = $"{sample}|";
+        _searchQuery = "";
+        _restoredQueryVersion = queryUnchanged ? _queryVersion : null;
+        SearchHasNext = result.Data.HasNext;
+        SearchStatus = Describe(result.Source, result.RetrievedAt, result.IsStale,
+            $"Cached symbol catalog: {result.Data.Count} of {result.Data.Total} results.");
+    }
+
+    private void ApplyCachedCatalogErrorOnUi(int generation, bool sample)
+    {
+        if (generation == _searchGeneration && sample == _settings.UseSampleData)
+            SearchStatus = "Cached symbol catalog could not be read from local storage.";
+    }
+
+    private void ApplySearchResultsOnUi(MarketSnapshot<MarketPage<Ticker>> result, int generation, bool sample, string query, string context)
+    {
+        if (generation != _searchGeneration)
+        {
+            Status = "Search results were not applied because the data mode changed.";
+            return;
+        }
+        var input = Query;
+        var selectedSearchSymbol = _selectedSearchSymbol;
+        // Removing the selected item clears the editable picker's text through WPF binding.
+        Results.Clear();
+        foreach (var ticker in result.Data.Items) Results.Add(ticker);
+        Query = input;
+        _selectedSearchSymbol = selectedSearchSymbol;
+        _searchOffset = result.Data.Offset + result.Data.Count;
+        _searchContext = context;
+        _searchQuery = query;
+        _restoredQueryVersion = null;
+        SearchHasNext = result.Data.HasNext;
+        var searchDescription = query.Length == 0 ? "Browse symbols" : $"Search: {query}";
+        SearchStatus = Describe(result.Source, result.RetrievedAt, result.IsStale, $"{searchDescription}; {result.Data.Count} of {result.Data.Total} results.");
+        if (result.Data.Total == 0)
+        {
+            SearchStatus += sample
+                ? " Sample mode only contains DEMO and EXAMPLE. To search real tickers, turn off 'Use offline/sample data by default' in Settings."
+                : " No matches were returned. Results may be cached; use Refresh search to query Marketstack again.";
+        }
+        Status = result.Data.Total == 0 ? "No matching tickers." : "Search complete.";
+    }
+
+    private void ApplyTickerOnUi(MarketSnapshot<Ticker> result, string symbol)
+    {
+        Detail = result.Data;
+        DetailStatus = Describe(result.Source, result.RetrievedAt, result.IsStale, $"Ticker: {symbol}.");
+        Status = "Ticker details loaded.";
+    }
+
+    private void ApplyHistoryOnUi(
+        MarketSnapshot<MarketPage<EodBar>> result, string symbol, string? exchange, DateOnly from, DateOnly to, string context)
+    {
+        History = result.Data.Items;
+        _historyOffset = result.Data.Offset + result.Data.Count;
+        _historyContext = context;
+        HistoryHasNext = result.Data.HasNext;
+        HistoryStatus = Describe(result.Source, result.RetrievedAt, result.IsStale, $"{symbol} ({exchange}) EOD {from:yyyy-MM-dd} to {to:yyyy-MM-dd}; {result.Data.Count} of {result.Data.Total} rows.");
+        Status = "History loaded.";
+    }
+
+    private void SetProgressOnUi(double? value)
+    {
+        _progress = value;
+        OnPropertyChanged(nameof(IsProgressIndeterminate));
+        OnPropertyChanged(nameof(ProgressValue));
+    }
+
+    private void ApplyRequestErrorOnUi(string operation, Exception ex) =>
+        Status = $"{operation} failed: " +
+            (ex is MarketDataException or ArgumentException ? ex.Message : "Local data or credential storage could not be accessed.") +
+            " Previously displayed data may be stale.";
+
+    private void BeginOperationOnUi()
+    {
+        _activeOperations++;
+        IsBusy = true;
+    }
+
+    private void FinishOperationOnUi()
+    {
+        _activeOperations--;
+        IsBusy = _activeOperations != 0;
+    }
+
+    private void FinishRequestOnUi()
+    {
+        _requestInProgress = false;
+        FinishOperationOnUi();
+    }
+
+    private void ApplyBudgetOnUi(int used) =>
+        BudgetStatus = $"Local estimate: {used}/{_budget.Limit} requests this UTC month. Provider dashboard is authoritative; other apps are not counted.";
+
+    private void ApplyBudgetErrorOnUi() =>
+        BudgetStatus = "Request ledger unavailable; live requests are blocked until it is accessible.";
+
+    #endregion
+
+    #region TaskRunner calls
+
+    private async Task RestoreCatalogAsync(int generation, bool sample)
+    {
+        var originalQueryVersion = _queryVersion;
+        BeginOperationOnUi();
+        try
+        {
+            await _taskRunner.ExecuteAsync(
+                asyncWork: token => ReadCachedCatalogWorkAsync(sample, token),
+                uiContinuation: result => ApplyCachedCatalogOnUi(result, generation, sample, originalQueryVersion));
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or CryptographicException)
+        {
+            await _taskRunner.ExecuteOnUIOnly(() => ApplyCachedCatalogErrorOnUi(generation, sample));
+        }
+        finally
+        {
+            await _taskRunner.ExecuteOnUIOnly(FinishOperationOnUi);
+        }
+    }
+
+    private Task BrowseAsync()
+    {
+        if (_requestInProgress) { Status = "Wait for the current request to finish."; return Task.CompletedTask; }
+        Query = "";
+        return SearchAsync(false, false);
+    }
+
+    private Task SearchAsync(bool refresh, bool next)
     {
         var query = Query.Trim();
         var sample = _settings.UseSampleData;
+        // Selecting a result changes the editable picker text, not the search being paged.
+        if (next && ((_selectedSearchSymbol is not null &&
+            string.Equals(query, _selectedSearchSymbol, StringComparison.OrdinalIgnoreCase)) ||
+            _restoredQueryVersion == _queryVersion))
+            query = _searchQuery;
         var context = $"{sample}|{query.ToUpperInvariant()}";
         if (next && (!SearchHasNext || context != _searchContext))
         {
             Status = "Search terms or mode changed. Start a new search.";
-            return;
+            return Task.CompletedTask;
         }
+        if (_requestInProgress) { Status = "Wait for the current request to finish."; return Task.CompletedTask; }
+        var generation = ++_searchGeneration;
         var offset = next ? _searchOffset : 0;
-        await RunAsync(async () =>
-        {
-            var result = await _marketData.SearchAsync(sample, query, offset, refresh, CancellationToken.None);
-            Results.Clear();
-            foreach (var ticker in result.Data.Items) Results.Add(ticker);
-            _searchOffset = result.Data.Offset + result.Data.Count;
-            _searchContext = context;
-            SearchHasNext = result.Data.HasNext;
-            SearchStatus = Describe(result.Source, result.RetrievedAt, result.IsStale, $"Search: {query}; {result.Data.Count} of {result.Data.Total} results.");
-            Status = "Search complete.";
-        });
+        return RunRequestWithProgressThenOnUiAsync("Search",
+            token => SearchTickersWorkAsync(sample, query, offset, refresh, token),
+            result => ApplySearchResultsOnUi(result, generation, sample, query, context));
     }
 
-    private async Task LoadDetailAsync(bool refresh)
+    private Task LoadDetailAsync(bool refresh)
     {
-        if (SelectedTicker is null) { Status = "Select a ticker first."; return; }
+        if (SelectedTicker is null) { Status = "Select a ticker first."; return Task.CompletedTask; }
         var ticker = SelectedTicker;
-        await RunAsync(async () =>
-        {
-            var result = await _marketData.GetTickerAsync(_settings.UseSampleData, ticker.Symbol, refresh, CancellationToken.None);
-            Detail = result.Data;
-            DetailStatus = Describe(result.Source, result.RetrievedAt, result.IsStale, $"Ticker: {ticker.Symbol}.");
-            Status = "Ticker details loaded.";
-        });
+        var sample = _settings.UseSampleData;
+        return RunRequestWithProgressThenOnUiAsync("Ticker details",
+            token => ReadTickerWorkAsync(sample, ticker.Symbol, refresh, token),
+            result => ApplyTickerOnUi(result, ticker.Symbol));
     }
 
-    private async Task LoadHistoryAsync(bool refresh, bool next)
+    private Task LoadHistoryAsync(bool refresh, bool next)
     {
-        if (SelectedTicker is null) { Status = "Select a ticker first."; return; }
+        if (SelectedTicker is null) { Status = "Select a ticker first."; return Task.CompletedTask; }
         var symbol = SelectedTicker.Symbol;
         var exchange = SelectedTicker.Exchange;
         var from = DateOnly.FromDateTime(From);
@@ -126,50 +347,58 @@ public sealed class TickerSearchPageViewModel : PageViewModel
         if (next && (!HistoryHasNext || context != _historyContext))
         {
             Status = "Ticker, dates, or mode changed. Load history again.";
-            return;
+            return Task.CompletedTask;
         }
         var offset = next ? _historyOffset : 0;
-        await RunAsync(async () =>
-        {
-            var result = await _marketData.GetHistoryAsync(sample, symbol, exchange, from, to, offset, refresh, CancellationToken.None);
-            History = result.Data.Items;
-            _historyOffset = result.Data.Offset + result.Data.Count;
-            _historyContext = context;
-            HistoryHasNext = result.Data.HasNext;
-            HistoryStatus = Describe(result.Source, result.RetrievedAt, result.IsStale, $"{symbol} ({exchange}) EOD {from:yyyy-MM-dd} to {to:yyyy-MM-dd}; {result.Data.Count} of {result.Data.Total} rows.");
-            Status = "History loaded.";
-        });
+        return RunRequestWithProgressThenOnUiAsync("History",
+            token => ReadHistoryWorkAsync(sample, symbol, exchange, from, to, offset, refresh, token),
+            result => ApplyHistoryOnUi(result, symbol, exchange, from, to, context));
     }
 
-    private async Task RunAsync(Func<Task> action)
+    private async Task RunRequestWithProgressThenOnUiAsync<TResult>(
+        string operation, Func<CancellationToken, Task<TResult>> asyncWork, Action<TResult> applyOnUi)
     {
-        if (_busy) { Status = "Wait for the current request to finish."; return; }
-        _busy = true;
+        if (_requestInProgress) { Status = "Wait for the current request to finish."; return; }
+        _requestInProgress = true;
+        BeginOperationOnUi();
         Status = "Loading...";
-        try { await action(); }
-        catch (Exception ex) when (ex is MarketDataException or ArgumentException or IOException or UnauthorizedAccessException or JsonException or CryptographicException)
+        try
         {
-            Status = (ex is MarketDataException or ArgumentException ? ex.Message : "Local data or credential storage could not be accessed.") + " Previously displayed data may be stale.";
+            await _taskRunner.ExecuteAsync(
+                asyncWork: asyncWork, uiContinuation: applyOnUi, onProgress: SetProgressOnUi);
+        }
+        catch (Exception ex) when (ex is MarketDataException or ArgumentException or IOException or InvalidDataException or UnauthorizedAccessException or JsonException or CryptographicException)
+        {
+            await _taskRunner.ExecuteOnUIOnly(() => ApplyRequestErrorOnUi(operation, ex));
         }
         finally
         {
-            await UpdateBudgetAsync();
-            _busy = false;
+            try { await UpdateBudgetAsync(); }
+            finally { await _taskRunner.ExecuteOnUIOnly(FinishRequestOnUi); }
         }
+    }
+
+    private async Task CheckUsageAsync()
+    {
+        BeginOperationOnUi();
+        try { await UpdateBudgetAsync(); }
+        finally { await _taskRunner.ExecuteOnUIOnly(FinishOperationOnUi); }
     }
 
     private async Task UpdateBudgetAsync()
     {
         try
         {
-            var used = await _budget.GetUsedAsync();
-            BudgetStatus = $"Local estimate: {used}/{RequestBudget.MonthlyLimit} requests this UTC month. Provider dashboard is authoritative; other apps are not counted.";
+            await _taskRunner.ExecuteAsync(
+                asyncWork: ReadBudgetWorkAsync, uiContinuation: ApplyBudgetOnUi);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
         {
-            BudgetStatus = "Request ledger unavailable; live requests are blocked until it is accessible.";
+            await _taskRunner.ExecuteOnUIOnly(ApplyBudgetErrorOnUi);
         }
     }
+
+    #endregion
 
     private static string Describe(string source, DateTimeOffset retrieved, bool stale, string context) =>
         $"{context} Source: {source}; retrieved {retrieved.LocalDateTime:g} local time{(stale ? " (stale; refresh manually)" : "")}.";

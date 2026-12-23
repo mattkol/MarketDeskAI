@@ -15,5 +15,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\MarketDeskAI.Core\MarketDeskAI.Core.csproj" />
+    <ProjectReference Include="..\MarketDeskAI.Services\MarketDeskAI.Services.csproj" />
   </ItemGroup>
 </Project>

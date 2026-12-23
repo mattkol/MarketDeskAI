@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
-using MarketDeskAI.Core.Abstractions;
+using MarketDeskAI.Services.Abstractions;
 
 namespace MarketDeskAI.Core.Infrastructure.Security;
 

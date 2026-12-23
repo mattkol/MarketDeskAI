@@ -1,10 +1,9 @@
 using System.Net;
 using System.Net.Http;
 using System.Text;
-using System.Text.Json.Nodes;
-using MarketDeskAI.Core.Abstractions;
-using MarketDeskAI.Core.Infrastructure.MarketData;
 using MarketDeskAI.Core.ViewModels;
+using MarketDeskAI.Services.Abstractions;
+using MarketDeskAI.Services.MarketData;
 using MarketDeskAI.Services.Models;
 
 namespace MarketDeskAI.Tests;
@@ -37,6 +36,37 @@ public sealed class MarketstackClientTests
     }
 
     [Fact]
+    public async Task SearchMapsDocumentedV2TickerAndExchangeShape()
+    {
+        using var fixture = new Fixture(
+            """{"pagination":{"limit":100,"offset":0,"count":1,"total":1},"data":[{"name":"Microsoft Corporation","ticker":"MSFT","has_intraday":true,"has_eod":true,"stock_exchange":{"name":"Sample exchange","mic":"XNAS","date_expiry":{"date":"9999-12-31 23:59:59","timezone_type":3,"timezone":"UTC"}}}]}""");
+
+        var result = await fixture.Client.SearchAsync("MSFT", 0, default);
+
+        Assert.Equal("MSFT", Assert.Single(result.Items).Symbol);
+        Assert.Equal("XNAS", result.Items[0].Exchange);
+    }
+
+    [Theory]
+    [InlineData("""{"ticker":"MSFT"}""")]
+    [InlineData("""{"ticker":"MSFT","name":null}""")]
+    [InlineData("""{"ticker":"MSFT","name":""}""")]
+    [InlineData("""{"ticker":"MSFT","name":"  "}""")]
+    [InlineData("""{"ticker":"MSFT","stock_exchange":{}}""")]
+    public async Task SearchAcceptsTickerWithoutName(string record)
+    {
+        using var fixture = new Fixture(
+            $$"""{"pagination":{"offset":0,"count":1,"total":1},"data":[{{record}}]}""");
+
+        var result = await fixture.Client.SearchAsync("MSFT", 0, default);
+
+        var ticker = Assert.Single(result.Items);
+        Assert.Equal("MSFT", ticker.Symbol);
+        Assert.Equal("Name unavailable", ticker.Name);
+        Assert.Null(ticker.Exchange);
+    }
+
+    [Fact]
     public async Task HistoryRejectsMismatchedExchange()
     {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
@@ -61,6 +91,118 @@ public sealed class MarketstackClientTests
         Assert.Contains("offset=1", fixture.Handler.Paths[1]);
     }
 
+    [Fact]
+    public async Task BrowseUsesCachedPagesAndExplicitlyCountsProviderRequests()
+    {
+        using var fixture = new Fixture(
+            """{"pagination":{"offset":0,"count":1,"total":2},"data":[{"ticker":"ONE","name":"One","stock_exchange":{"mic":"XNAS"}}]}""",
+            """{"pagination":{"offset":1,"count":1,"total":2},"data":[{"ticker":"TWO","name":"Two","stock_exchange":{"mic":"XNYS"}}]}""",
+            """{"pagination":{"offset":0,"count":1,"total":2},"data":[{"ticker":"ONE","name":"One","stock_exchange":{"mic":"XNAS"}}]}""");
+        var clock = new TestClock { Now = DateTimeOffset.UtcNow };
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory, clock);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings())) { UseSampleData = false };
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create());
+
+        Assert.Empty(viewModel.Results);
+        Assert.Equal(0, fixture.Handler.Calls);
+        await viewModel.BrowseCommand.ExecuteAsync();
+        Assert.Equal("ONE", Assert.Single(viewModel.Results).Symbol);
+        Assert.Equal("", viewModel.Query);
+        Assert.Contains("Browse symbols; 1 of 2 results.", viewModel.SearchStatus);
+        Assert.True(viewModel.SearchHasNext);
+        Assert.Equal(1, fixture.Handler.Calls);
+        Assert.Contains("/v2/tickerslist?limit=100&offset=0&", fixture.Handler.Paths[0]);
+        Assert.DoesNotContain("search=", fixture.Handler.Paths[0]);
+
+        await viewModel.NextSearchCommand.ExecuteAsync();
+        Assert.Equal("TWO", Assert.Single(viewModel.Results).Symbol);
+        Assert.Equal("XNYS", viewModel.Results[0].Exchange);
+        Assert.Equal(2, fixture.Handler.Calls);
+        Assert.Contains("offset=1", fixture.Handler.Paths[1]);
+
+        clock.Now = clock.Now.AddHours(25);
+        await viewModel.BrowseCommand.ExecuteAsync();
+        Assert.Contains("stale; refresh manually", viewModel.SearchStatus);
+        Assert.Equal(2, fixture.Handler.Calls);
+        await viewModel.RefreshSearchCommand.ExecuteAsync();
+        Assert.Equal(3, fixture.Handler.Calls);
+        Assert.Equal(3, await fixture.Budget.GetUsedAsync());
+    }
+
+    [Fact]
+    public async Task BrowseInSampleModeShowsOnlySyntheticSymbolsWithoutRequests()
+    {
+        using var fixture = new Fixture();
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings()));
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create());
+
+        await viewModel.BrowseCommand.ExecuteAsync();
+
+        Assert.Equal(new[] { "DEMO", "EXAMPLE" }, viewModel.Results.Select(ticker => ticker.Symbol));
+        Assert.Contains("Synthetic sample", viewModel.SearchStatus);
+        Assert.Equal(0, fixture.Handler.Calls);
+        Assert.Equal(0, await fixture.Budget.GetUsedAsync());
+    }
+
+    [Fact]
+    public async Task CachedCatalogRestoresAfterRestartWithoutRequestsAndRetainsPagination()
+    {
+        using var fixture = new Fixture(
+            """{"pagination":{"offset":0,"count":1,"total":2},"data":[{"ticker":"ONE","name":"One","stock_exchange":{"mic":"XNAS"}}]}""",
+            """{"pagination":{"offset":1,"count":1,"total":2},"data":[{"ticker":"TWO","name":"Two","stock_exchange":{"mic":"XNYS"}}]}""");
+        var clock = new TestClock { Now = DateTimeOffset.UtcNow };
+        var firstService = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory, clock);
+        await firstService.SearchAsync(false, "", 0, false, default);
+        await firstService.SearchAsync(false, "", 1, false, default);
+        Assert.Equal(2, fixture.Handler.Calls);
+        clock.Now = clock.Now.AddHours(25);
+
+        var reopenedService = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory, clock);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings())) { UseSampleData = false };
+        var viewModel = new TickerSearchPageViewModel(reopenedService, settings, fixture.Budget, TestTaskRunner.Create()) { Query = "KEEP" };
+        await viewModel.InitializeCatalogAsync();
+
+        Assert.Equal("KEEP", viewModel.Query);
+        Assert.Equal("ONE", Assert.Single(viewModel.Results).Symbol);
+        Assert.Equal("XNAS", viewModel.Results[0].Exchange);
+        Assert.Contains("stale; refresh manually", viewModel.SearchStatus);
+        Assert.True(viewModel.SearchHasNext);
+        Assert.Equal(2, fixture.Handler.Calls);
+        Assert.Equal(2, await fixture.Budget.GetUsedAsync());
+
+        await viewModel.NextSearchCommand.ExecuteAsync();
+        Assert.Equal("TWO", Assert.Single(viewModel.Results).Symbol);
+        Assert.Equal("KEEP", viewModel.Query);
+        Assert.Equal(2, fixture.Handler.Calls);
+        Assert.Equal(2, await fixture.Budget.GetUsedAsync());
+    }
+
+    [Fact]
+    public async Task MissingCatalogCacheNeverRequestsProviderOrUsesOtherMode()
+    {
+        using var fixture = new Fixture(
+            """{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":"ONE","name":"One"}]}""");
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        await service.SearchAsync(false, "", 0, false, default);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings()));
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create());
+
+        await viewModel.InitializeCatalogAsync();
+
+        Assert.Empty(viewModel.Results);
+        Assert.Contains("Select Browse symbols", viewModel.SearchStatus);
+        Assert.Equal(1, fixture.Handler.Calls);
+        Assert.Equal(1, await fixture.Budget.GetUsedAsync());
+
+        await viewModel.BrowseCommand.ExecuteAsync();
+        var sample = await service.GetCachedCatalogAsync(true, default);
+        var live = await service.GetCachedCatalogAsync(false, default);
+        Assert.Equal(new[] { "DEMO", "EXAMPLE" }, sample!.Data.Items.Select(ticker => ticker.Symbol));
+        Assert.Equal("ONE", Assert.Single(live!.Data.Items).Symbol);
+        Assert.Equal(1, fixture.Handler.Calls);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Unauthorized, """{"error":{"code":101,"type":"invalid_access_key"}}""", MarketDataError.InvalidCredential)]
     [InlineData(HttpStatusCode.Forbidden, """{"error":{"code":105,"type":"function_access_restricted"}}""", MarketDataError.PlanRestriction)]
@@ -78,14 +220,88 @@ public sealed class MarketstackClientTests
     }
 
     [Theory]
-    [InlineData("not json")]
-    [InlineData("""{"pagination":{"offset":0,"count":2,"total":2},"data":[]}""")]
-    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"name":"No ticker"}]}""")]
-    public async Task MalformedResponsesAreRejected(string response)
+    [InlineData("not json", "JSON")]
+    [InlineData("null", "pagination fields")]
+    [InlineData("[]", "pagination fields")]
+    [InlineData("{}", "pagination fields")]
+    [InlineData("""{"pagination":{"offset":"bad","count":0,"total":0},"data":[]}""", "pagination fields")]
+    [InlineData("""{"pagination":{"offset":0,"count":2,"total":2},"data":[]}""", "pagination counts")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":{}}""", "ticker records")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[null]}""", "ticker record shape")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"name":"No ticker"}]}""", "ticker symbol")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"name":"synthetic-key"}]}""", "ticker symbol")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":42}]}""", "ticker symbol")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":"  "}]}""", "ticker symbol")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":"synthetic-key","name":42}]}""", "ticker name")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":"MSFT","stock_exchange":{"mic":42}}]}""", "ticker exchange MIC")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":"MSFT","sector":42}]}""", "ticker sector")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":"MSFT","industry":42}]}""", "ticker industry")]
+    public async Task MalformedResponsesAreRejected(string response, string responsePart)
     {
         using var fixture = new Fixture(response);
         var ex = await Assert.ThrowsAsync<MarketDataException>(() => fixture.Client.SearchAsync("A", 0, default));
         Assert.Equal(MarketDataError.InvalidResponse, ex.Error);
+        Assert.Contains(responsePart, ex.Message);
+        Assert.DoesNotContain("synthetic-key", ex.Message);
+        Assert.DoesNotContain("No ticker", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("not json", "JSON")]
+    [InlineData("""{"pagination":{"offset":"bad","count":0,"total":0},"data":[]}""", "pagination fields")]
+    [InlineData("""{"pagination":{"offset":0,"count":2,"total":2},"data":[]}""", "pagination counts")]
+    [InlineData("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"name":"synthetic-key"}]}""", "ticker symbol")]
+    public async Task SearchShowsSafeInvalidResponseDetailInStatus(string response, string responsePart)
+    {
+        using var fixture = new Fixture(response);
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings())) { UseSampleData = false };
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create())
+        {
+            Query = "MSFT"
+        };
+
+        await viewModel.SearchCommand.ExecuteAsync();
+
+        Assert.Contains($"Marketstack returned an invalid response ({responsePart}).", viewModel.Status);
+        Assert.DoesNotContain("synthetic-key", viewModel.Status);
+        Assert.Equal(1, fixture.Handler.Calls);
+    }
+
+    [Fact]
+    public async Task InvalidTickerDetailsIdentifyTheirOperationWithoutResponseContent()
+    {
+        using var fixture = new Fixture("""{"name":"synthetic-key"}""");
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings())) { UseSampleData = false };
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create())
+        {
+            SelectedTicker = new Ticker("MSFT", "Microsoft")
+        };
+
+        await viewModel.DetailCommand.ExecuteAsync();
+
+        Assert.Contains("Ticker details failed: Marketstack returned an invalid response (ticker details).", viewModel.Status);
+        Assert.DoesNotContain("synthetic-key", viewModel.Status);
+        Assert.Equal(1, fixture.Handler.Calls);
+        var previousStatus = viewModel.Status;
+        settings.UseSampleData = true;
+        Assert.Equal(previousStatus, viewModel.Status);
+        Assert.Equal(1, fixture.Handler.Calls);
+    }
+
+    [Fact]
+    public async Task SearchProviderErrorIsNotReportedAsInvalidResponse()
+    {
+        using var fixture = new Fixture("""{"error":{"code":101,"type":"invalid_access_key"}}""");
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings())) { UseSampleData = false };
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create()) { Query = "MSFT" };
+
+        await viewModel.SearchCommand.ExecuteAsync();
+
+        Assert.StartsWith("Search failed: Marketstack rejected the API key.", viewModel.Status);
+        Assert.DoesNotContain("invalid response", viewModel.Status);
     }
 
     [Fact]
@@ -177,12 +393,12 @@ public sealed class MarketstackClientTests
     {
         const string response = """{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":"ABC","name":"Acme"}]}""";
         using var fixture = new Fixture(response);
-        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        var clock = new TestClock { Now = DateTimeOffset.UtcNow };
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory, clock);
         await service.SearchAsync(false, "abc", 0, false, default);
-        var path = Assert.Single(Directory.GetFiles(fixture.CacheDirectory));
-        var cachedJson = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
-        cachedJson["RetrievedAt"] = DateTimeOffset.UtcNow.AddDays(-2);
-        await File.WriteAllTextAsync(path, cachedJson.ToJsonString());
+        clock.Now = clock.Now.AddHours(24);
+        Assert.False((await service.SearchAsync(false, "abc", 0, false, default)).IsStale);
+        clock.Now = clock.Now.AddTicks(1);
         var cached = await service.SearchAsync(false, "abc", 0, false, default);
         Assert.True(cached.IsStale);
         Assert.Equal(1, fixture.Handler.Calls);
@@ -194,7 +410,7 @@ public sealed class MarketstackClientTests
         using var fixture = new Fixture();
         var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
         var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings()));
-        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget);
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create());
         await viewModel.SearchCommand.ExecuteAsync();
         viewModel.SelectedTicker = Assert.Single(viewModel.Results);
         await viewModel.DetailCommand.ExecuteAsync();
@@ -204,6 +420,112 @@ public sealed class MarketstackClientTests
         Assert.Contains("Synthetic sample", viewModel.HistoryStatus);
         Assert.Equal(0, fixture.Handler.Calls);
         Assert.Equal(0, await fixture.Budget.GetUsedAsync());
+        Assert.Contains("0/100 requests", viewModel.BudgetStatus);
+    }
+
+    [Fact]
+    public async Task SampleSearchForMsftExplainsTheLimitedCatalogWithoutUsingLiveClient()
+    {
+        using var fixture = new Fixture();
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings()));
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create())
+        {
+            Query = "MSFT"
+        };
+
+        await viewModel.SearchCommand.ExecuteAsync();
+        Assert.Empty(viewModel.Results);
+        Assert.Equal("No matching tickers.", viewModel.Status);
+        Assert.Contains("DEMO and EXAMPLE", viewModel.ModeStatus);
+        Assert.Contains("Sample mode only contains DEMO and EXAMPLE", viewModel.SearchStatus);
+        Assert.Contains("Settings", viewModel.SearchStatus);
+        Assert.Equal(0, fixture.Handler.Calls);
+
+        await viewModel.SearchCommand.ExecuteAsync();
+        Assert.Contains("Sample mode only contains DEMO and EXAMPLE", viewModel.SearchStatus);
+        Assert.Equal(0, fixture.Handler.Calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LiveModeUsesMockedMarketstackSearchAndReportsItsResults(bool hasMatch)
+    {
+        var response = hasMatch
+            ? """{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":"MSFT","name":"Microsoft","stock_exchange":{"mic":"XNAS"}}]}"""
+            : """{"pagination":{"offset":0,"count":0,"total":0},"data":[]}""";
+        using var fixture = new Fixture(response);
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings())) { UseSampleData = false };
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create())
+        {
+            Query = "MSFT"
+        };
+
+        await viewModel.SearchCommand.ExecuteAsync();
+
+        Assert.Equal(1, fixture.Handler.Calls);
+        Assert.Contains("/v2/tickerslist?search=MSFT&limit=100&offset=0", fixture.Handler.Paths[0]);
+        Assert.Contains("Marketstack", viewModel.ModeStatus);
+        Assert.DoesNotContain("Sample mode only", viewModel.SearchStatus);
+        if (hasMatch)
+        {
+            Assert.Equal("MSFT", Assert.Single(viewModel.Results).Symbol);
+            Assert.Equal("XNAS", viewModel.Results[0].Exchange);
+            Assert.Equal("Search complete.", viewModel.Status);
+        }
+        else
+        {
+            Assert.Empty(viewModel.Results);
+            Assert.Equal("No matching tickers.", viewModel.Status);
+            Assert.Contains("Results may be cached", viewModel.SearchStatus);
+        }
+    }
+
+    [Fact]
+    public async Task SearchAndSelectionDoNotAutomaticallyRequestDetailsOrHistory()
+    {
+        using var fixture = new Fixture("""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":"MSFT","name":"Microsoft","stock_exchange":{"mic":"XNAS"}}]}""");
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings())) { UseSampleData = false };
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create()) { Query = "MSFT" };
+
+        await viewModel.SearchCommand.ExecuteAsync();
+        viewModel.SelectedTicker = Assert.Single(viewModel.Results);
+
+        Assert.Equal("Search complete.", viewModel.Status);
+        Assert.Null(viewModel.Detail);
+        Assert.Empty(viewModel.History);
+        Assert.Equal(1, fixture.Handler.Calls);
+    }
+
+    [Fact]
+    public async Task SampleAndLiveSearchCachesAreSeparateAndFailuresAreNotCached()
+    {
+        using var fixture = new Fixture(
+            """{"pagination":{"offset":0,"count":1,"total":1},"data":[{"name":"Microsoft"}]}""",
+            """{"pagination":{"offset":0,"count":1,"total":1},"data":[{"ticker":"MSFT","name":"Microsoft"}]}""");
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings()));
+        var viewModel = new TickerSearchPageViewModel(service, settings, fixture.Budget, TestTaskRunner.Create()) { Query = "MSFT" };
+
+        await viewModel.SearchCommand.ExecuteAsync();
+        Assert.Empty(viewModel.Results);
+        Assert.Equal(0, fixture.Handler.Calls);
+        settings.UseSampleData = false;
+        Assert.Equal("No matching tickers.", viewModel.Status);
+
+        await viewModel.SearchCommand.ExecuteAsync();
+        Assert.Contains("Search failed: Marketstack returned an invalid response (ticker symbol).", viewModel.Status);
+        Assert.Equal(1, fixture.Handler.Calls);
+
+        await viewModel.SearchCommand.ExecuteAsync();
+        Assert.Equal("MSFT", Assert.Single(viewModel.Results).Symbol);
+        Assert.Equal("Search complete.", viewModel.Status);
+        Assert.Equal(2, fixture.Handler.Calls);
+        await viewModel.SearchCommand.ExecuteAsync();
+        Assert.Equal(2, fixture.Handler.Calls);
     }
 
     [Fact]
@@ -220,6 +542,12 @@ public sealed class MarketstackClientTests
             Assert.Equal(20, await first.GetUsedAsync());
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; }
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private sealed class Fixture : IDisposable

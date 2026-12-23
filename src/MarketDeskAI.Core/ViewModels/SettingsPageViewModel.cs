@@ -1,18 +1,28 @@
 using System.Text.Json;
 using System.Security.Cryptography;
 using MarketDeskAI.Core.Abstractions;
-using MarketDeskAI.Core.Infrastructure.MarketData;
+using MarketDeskAI.Services.Abstractions;
 using MarketDeskAI.Services.Models;
 using MarketDeskAI.Services.Navigation;
 
 namespace MarketDeskAI.Core.ViewModels;
 
+public enum CredentialStatus
+{
+    Unknown,
+    Saved,
+    NotSaved,
+    Unavailable
+}
+
 public sealed class SettingsPageViewModel : PageViewModel
 {
     private readonly ISettingsStore _settingsStore;
     private readonly ICredentialStore? _credentials;
+    private readonly SemaphoreSlim _credentialOperation = new(1, 1);
     private bool _useSampleData = true;
     private string _startupPageId = AppSettings.DefaultStartupPageId;
+    private CredentialStatus _marketstackKeyStatus = CredentialStatus.Unknown;
 
     public SettingsPageViewModel(ISettingsStore settingsStore, ICredentialStore? credentials = null)
         : base(PageCatalog.All.Single(page => page.Id == "settings"))
@@ -21,6 +31,7 @@ public sealed class SettingsPageViewModel : PageViewModel
         _credentials = credentials;
         AvailablePages = PageCatalog.All;
         SaveCommand = new AsyncRelayCommand(() => SaveAsync());
+        DeleteKeyCommand = new AsyncRelayCommand(() => DeleteMarketstackKeyAsync());
     }
 
     public IReadOnlyList<PageDefinition> AvailablePages { get; }
@@ -38,41 +49,91 @@ public sealed class SettingsPageViewModel : PageViewModel
     }
 
     public AsyncRelayCommand SaveCommand { get; }
+    public AsyncRelayCommand DeleteKeyCommand { get; }
+
+    public CredentialStatus MarketstackKeyStatus
+    {
+        get => _marketstackKeyStatus;
+        private set
+        {
+            if (SetProperty(ref _marketstackKeyStatus, value))
+                OnPropertyChanged(nameof(MarketstackKeyStatusText));
+        }
+    }
+
+    public string MarketstackKeyStatusText => MarketstackKeyStatus switch
+    {
+        CredentialStatus.Saved => "A key is saved locally. It has not been verified.",
+        CredentialStatus.NotSaved => "No key is saved locally.",
+        CredentialStatus.Unavailable => "Key status is unavailable. Check Windows-protected storage.",
+        _ => "Key status has not been checked."
+    };
 
     public async Task SaveMarketstackKeyAsync(string key, CancellationToken cancellationToken = default)
     {
         if (_credentials is null)
         {
+            MarketstackKeyStatus = CredentialStatus.Unavailable;
             State.ShowError("Credential storage is unavailable.");
             return;
         }
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            State.ShowError("Enter a key before saving.");
+            return;
+        }
+
+        await _credentialOperation.WaitAsync(cancellationToken);
         try
         {
-            if (string.IsNullOrWhiteSpace(key))
-            {
-                State.ShowError("Enter a key before saving.");
-                return;
-            }
-            await _credentials.SaveAsync(MarketstackClient.CredentialName, key.Trim(), cancellationToken);
+            await _credentials.SaveAsync(MarketstackCredential.Name, key.Trim(), cancellationToken);
+            MarketstackKeyStatus = CredentialStatus.Saved;
             State.ShowEmpty("Key saved", "The key is protected for this Windows user. No connection was made.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
         {
+            MarketstackKeyStatus = CredentialStatus.Unavailable;
             State.ShowError("The key could not be saved in Windows-protected storage.");
+        }
+        catch (OperationCanceledException)
+        {
+            MarketstackKeyStatus = CredentialStatus.Unavailable;
+            throw;
+        }
+        finally
+        {
+            _credentialOperation.Release();
         }
     }
 
     public async Task DeleteMarketstackKeyAsync(CancellationToken cancellationToken = default)
     {
-        if (_credentials is null) { State.ShowError("Credential storage is unavailable."); return; }
+        if (_credentials is null)
+        {
+            MarketstackKeyStatus = CredentialStatus.Unavailable;
+            State.ShowError("Credential storage is unavailable.");
+            return;
+        }
+        await _credentialOperation.WaitAsync(cancellationToken);
         try
         {
-            await _credentials.DeleteAsync(MarketstackClient.CredentialName, cancellationToken);
+            await _credentials.DeleteAsync(MarketstackCredential.Name, cancellationToken);
+            MarketstackKeyStatus = CredentialStatus.NotSaved;
             State.ShowEmpty("Key removed", "The saved Marketstack key was removed.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
         {
+            MarketstackKeyStatus = CredentialStatus.Unavailable;
             State.ShowError("The key could not be removed from Windows-protected storage.");
+        }
+        catch (OperationCanceledException)
+        {
+            MarketstackKeyStatus = CredentialStatus.Unavailable;
+            throw;
+        }
+        finally
+        {
+            _credentialOperation.Release();
         }
     }
 
@@ -99,6 +160,37 @@ public sealed class SettingsPageViewModel : PageViewModel
         catch (UnauthorizedAccessException exception)
         {
             State.ShowError($"Settings access was denied. {exception.Message}");
+        }
+
+        await LoadMarketstackKeyStatusAsync(cancellationToken);
+    }
+
+    private async Task LoadMarketstackKeyStatusAsync(CancellationToken cancellationToken)
+    {
+        if (_credentials is null)
+        {
+            MarketstackKeyStatus = CredentialStatus.Unavailable;
+            return;
+        }
+
+        await _credentialOperation.WaitAsync(cancellationToken);
+        try
+        {
+            var key = await _credentials.GetAsync(MarketstackCredential.Name, cancellationToken);
+            MarketstackKeyStatus = string.IsNullOrWhiteSpace(key) ? CredentialStatus.NotSaved : CredentialStatus.Saved;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            MarketstackKeyStatus = CredentialStatus.Unavailable;
+        }
+        catch (OperationCanceledException)
+        {
+            MarketstackKeyStatus = CredentialStatus.Unavailable;
+            throw;
+        }
+        finally
+        {
+            _credentialOperation.Release();
         }
     }
 

@@ -1,6 +1,5 @@
 using MarketDeskAI.Core.ViewModels;
-using MarketDeskAI.Core.Infrastructure.MarketData;
-using MarketDeskAI.Core.Abstractions;
+using MarketDeskAI.Services.MarketData;
 using MarketDeskAI.Services.Models;
 
 namespace MarketDeskAI.Tests;
@@ -29,6 +28,6 @@ internal static class PageViewModelFactoryTestData
     {
         var sample = new SampleMarketDataClient();
         var service = new MarketDataService(sample, sample);
-        return new TickerSearchPageViewModel(service, settings ?? new SettingsPageViewModel(new TestSettingsStore(new AppSettings())), new RequestBudget());
+        return new TickerSearchPageViewModel(service, settings ?? new SettingsPageViewModel(new TestSettingsStore(new AppSettings())), new RequestBudget(), TestTaskRunner.Create());
     }
 }

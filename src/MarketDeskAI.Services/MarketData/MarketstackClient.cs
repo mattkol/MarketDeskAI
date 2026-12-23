@@ -2,22 +2,24 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
-using MarketDeskAI.Core.Abstractions;
+using MarketDeskAI.Services.Abstractions;
 using MarketDeskAI.Services.Models;
 
-namespace MarketDeskAI.Core.Infrastructure.MarketData;
+namespace MarketDeskAI.Services.MarketData;
 
 public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore credentials, RequestBudget budget) : IMarketDataClient
 {
-    public const string CredentialName = "marketstack";
+    public const string CredentialName = MarketstackCredential.Name;
     private const int PageSize = 100;
 
     public async Task<MarketPage<Ticker>> SearchAsync(string query, int offset, CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        ArgumentNullException.ThrowIfNull(query);
         ValidateOffset(offset);
-        using var json = await GetAsync($"tickerslist?search={Uri.EscapeDataString(query.Trim())}&limit={PageSize}&offset={offset}", cancellationToken);
-        return ReadPage(json.RootElement, offset, ReadSearchTicker);
+        var term = query.Trim();
+        var filter = term.Length == 0 ? "" : $"search={Uri.EscapeDataString(term)}&";
+        using var json = await GetAsync($"tickerslist?{filter}limit={PageSize}&offset={offset}", cancellationToken);
+        return ReadPage(json.RootElement, offset, ReadSearchTicker, "ticker records");
     }
 
     public async Task<Ticker> GetTickerAsync(string symbol, CancellationToken cancellationToken)
@@ -26,7 +28,7 @@ public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore cr
         using var json = await GetAsync($"tickers/{Uri.EscapeDataString(symbol.Trim().ToUpperInvariant())}", cancellationToken);
         try { return ReadTicker(json.RootElement, "symbol"); }
         catch (Exception ex) when (ex is InvalidOperationException or FormatException or KeyNotFoundException)
-        { throw InvalidResponse(); }
+        { throw InvalidResponse("ticker details"); }
     }
 
     public async Task<MarketPage<EodBar>> GetHistoryAsync(string symbol, string? exchange, DateOnly from, DateOnly to, int offset, CancellationToken cancellationToken)
@@ -50,7 +52,7 @@ public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore cr
                 tradingDate < from || tradingDate > to)
                 throw new FormatException();
             return bar;
-        });
+        }, "history records");
     }
 
     private async Task<JsonDocument> GetAsync(string query, CancellationToken cancellationToken)
@@ -69,7 +71,7 @@ public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore cr
             try { document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken); }
             catch (JsonException)
             {
-                if (response.IsSuccessStatusCode) throw InvalidResponse();
+                if (response.IsSuccessStatusCode) throw InvalidResponse("JSON");
             }
             if (!response.IsSuccessStatusCode || HasError(document))
             {
@@ -77,7 +79,7 @@ public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore cr
                 document?.Dispose();
                 throw error;
             }
-            return document ?? throw InvalidResponse();
+            return document ?? throw InvalidResponse("JSON");
         }
         catch (HttpRequestException)
         {
@@ -114,24 +116,50 @@ public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore cr
         return new(MarketDataError.Provider, "Marketstack could not complete the request. Check the request and provider status.");
     }
 
-    private static MarketPage<T> ReadPage<T>(JsonElement root, int requestedOffset, Func<JsonElement, T> map)
+    private static MarketPage<T> ReadPage<T>(JsonElement root, int requestedOffset, Func<JsonElement, T> map, string recordDescription)
     {
+        var responsePart = "pagination fields";
         try
         {
             var pagination = root.GetProperty("pagination");
             var offset = pagination.GetProperty("offset").GetInt32();
             var count = pagination.GetProperty("count").GetInt32();
             var total = pagination.GetProperty("total").GetInt32();
+            responsePart = recordDescription;
             var items = root.GetProperty("data").EnumerateArray().Select(map).ToArray();
             if (offset != requestedOffset || count < 0 || count > PageSize || total < 0 || count != items.Length || offset + (long)count > total)
-                throw InvalidResponse();
+                throw InvalidResponse("pagination counts");
             return new(items, offset, count, total);
         }
         catch (Exception ex) when (ex is InvalidOperationException or FormatException or KeyNotFoundException or OverflowException)
-        { throw InvalidResponse(); }
+        { throw InvalidResponse(responsePart); }
     }
 
-    private static Ticker ReadSearchTicker(JsonElement row) => ReadTicker(row, "ticker");
+    private static Ticker ReadSearchTicker(JsonElement row)
+    {
+        if (row.ValueKind != JsonValueKind.Object)
+            throw InvalidResponse("ticker record shape");
+        var symbol = ReadSearchString(row, "ticker", "ticker symbol");
+        if (string.IsNullOrWhiteSpace(symbol))
+            throw InvalidResponse("ticker symbol");
+        var name = ReadSearchString(row, "name", "ticker name");
+        string? exchange = null;
+        if (row.TryGetProperty("stock_exchange", out var e) && e.ValueKind == JsonValueKind.Object)
+            exchange = ReadSearchString(e, "mic", "ticker exchange MIC");
+        return new(symbol, string.IsNullOrWhiteSpace(name) ? "Name unavailable" : name, exchange,
+            ReadSearchString(row, "sector", "ticker sector"),
+            ReadSearchString(row, "industry", "ticker industry"));
+    }
+
+    private static string? ReadSearchString(JsonElement row, string property, string description)
+    {
+        if (!row.TryGetProperty(property, out var value) || value.ValueKind == JsonValueKind.Null)
+            return null;
+        if (value.ValueKind != JsonValueKind.String)
+            throw InvalidResponse(description);
+        return value.GetString();
+    }
+
     private static Ticker ReadTicker(JsonElement row, string symbolProperty)
     {
         var symbol = RequiredString(row, symbolProperty);
@@ -157,7 +185,8 @@ public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore cr
         row.TryGetProperty(property, out var value) && value.ValueKind != JsonValueKind.Null ? value.GetString() : null;
     private static decimal? OptionalDecimal(JsonElement row, string property) =>
         row.TryGetProperty(property, out var value) && value.ValueKind != JsonValueKind.Null ? value.GetDecimal() : null;
-    private static MarketDataException InvalidResponse() => new(MarketDataError.InvalidResponse, "Marketstack returned an invalid response.");
+    private static MarketDataException InvalidResponse(string responsePart) =>
+        new(MarketDataError.InvalidResponse, $"Marketstack returned an invalid response ({responsePart}).");
     private static void ValidateOffset(int offset) { if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset)); }
     private static void ValidateSymbol(string symbol) { ArgumentException.ThrowIfNullOrWhiteSpace(symbol); }
 }

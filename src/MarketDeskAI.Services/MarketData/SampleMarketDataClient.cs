@@ -1,7 +1,7 @@
-using MarketDeskAI.Core.Abstractions;
+using MarketDeskAI.Services.Abstractions;
 using MarketDeskAI.Services.Models;
 
-namespace MarketDeskAI.Core.Infrastructure.MarketData;
+namespace MarketDeskAI.Services.MarketData;
 
 public sealed class SampleMarketDataClient : IMarketDataClient
 {
@@ -14,8 +14,9 @@ public sealed class SampleMarketDataClient : IMarketDataClient
     public Task<MarketPage<Ticker>> SearchAsync(string query, int offset, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        ArgumentException.ThrowIfNullOrWhiteSpace(query);
-        var matches = Tickers.Where(t => t.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || t.Symbol.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+        ArgumentNullException.ThrowIfNull(query);
+        var term = query.Trim();
+        var matches = Tickers.Where(t => t.Name.Contains(term, StringComparison.OrdinalIgnoreCase) || t.Symbol.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
         var items = matches.Skip(offset).Take(100).ToArray();
         return Task.FromResult(new MarketPage<Ticker>(items, offset, items.Length, matches.Length));
     }

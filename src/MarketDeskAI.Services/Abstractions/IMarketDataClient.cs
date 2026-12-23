@@ -1,6 +1,6 @@
 using MarketDeskAI.Services.Models;
 
-namespace MarketDeskAI.Core.Abstractions;
+namespace MarketDeskAI.Services.Abstractions;
 
 public interface IMarketDataClient
 {

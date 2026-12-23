@@ -128,6 +128,8 @@
                             <Button Style="{StaticResource SidebarNavigationButton}"
                                     Command="{Binding DataContext.NavigateCommand, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
                                     CommandParameter="{Binding Id}"
+                                    ToolTip="{Binding Title, StringFormat='Open {0}'}"
+                                    AutomationProperties.Name="{Binding Title}"
                                     Margin="0,2">
                                 <TextBlock Text="{Binding Title}"
                                            Foreground="White"

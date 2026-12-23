@@ -18,9 +18,5 @@ public partial class SettingsPageView : UserControl
         await settings.SaveMarketstackKeyAsync(key);
     }
 
-    private async void RemoveKey_Click(object sender, System.Windows.RoutedEventArgs e)
-    {
-        MarketstackKey.Clear();
-        if (DataContext is SettingsPageViewModel settings) await settings.DeleteMarketstackKeyAsync();
-    }
+    private void ClearKeyEntry_Click(object sender, System.Windows.RoutedEventArgs e) => MarketstackKey.Clear();
 }
