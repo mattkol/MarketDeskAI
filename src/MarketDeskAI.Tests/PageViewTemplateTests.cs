@@ -47,6 +47,7 @@ public sealed class PageViewTemplateTests
                     [typeof(PortfolioPageViewModel)] = typeof(PortfolioPageView),
                     [typeof(ComparePageViewModel)] = typeof(ComparePageView),
                     [typeof(AlertsPageViewModel)] = typeof(AlertsPageView),
+                    [typeof(ReferencePageViewModel)] = typeof(ReferencePageView),
                     [typeof(NewsEventsPageViewModel)] = typeof(NewsEventsPageView),
                     [typeof(AiAssistantPageViewModel)] = typeof(AiAssistantPageView),
                     [typeof(DataSourcesPageViewModel)] = typeof(DataSourcesPageView),
@@ -112,10 +113,11 @@ public sealed class PageViewTemplateTests
 
     private static void VerifyControlTooltips(MainWindow window)
     {
-        foreach (var view in new UserControl[] { new SettingsPageView(), new TickerSearchPageView() })
+        foreach (var view in new UserControl[] { new SettingsPageView(), new TickerSearchPageView(), new DashboardPageView(),
+                     new WatchlistsPageView(), new PortfolioPageView(), new ComparePageView(), new AlertsPageView(), new ReferencePageView() })
         {
             var controls = LogicalDescendants(view).OfType<Control>()
-                .Where(control => control is Button or CheckBox or ComboBox or DatePicker or DataGrid or PasswordBox or ScottPlot.WPF.WpfPlot)
+                .Where(control => control is Button or CheckBox or ComboBox or DatePicker or DataGrid or PasswordBox or TextBox or ScottPlot.WPF.WpfPlot)
                 .ToArray();
             Assert.NotEmpty(controls);
             Assert.All(controls, control => Assert.False(string.IsNullOrWhiteSpace(control.ToolTip as string), $"{control.GetType().Name} has no tooltip."));

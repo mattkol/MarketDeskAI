@@ -1,0 +1,54 @@
+<UserControl x:Class="MarketDeskAI.Views.WatchlistsPageView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="24" IsEnabled="{Binding IsNotBusy}">
+            <TextBlock Text="Watchlists" FontSize="20" FontWeight="SemiBold" />
+            <TextBlock Text="Lists are kept on this device. Adding a symbol does not request market data."
+                       TextWrapping="Wrap" Foreground="#475569" Margin="0,6,0,10" />
+            <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Margin="0,0,0,10" />
+            <WrapPanel>
+                <TextBlock Text="List name" VerticalAlignment="Center" Margin="0,0,6,0" />
+                <TextBox Width="180" Text="{Binding ListName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,6,0"
+                         ToolTip="Enter a name for a new list or rename the selected list." AutomationProperties.Name="Watchlist name" />
+                <Button Content="Create" Command="{Binding CreateCommand}" Padding="10,5" Margin="0,0,6,0"
+                        ToolTip="Create a watchlist on this device." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Rename" Command="{Binding RenameCommand}" Padding="10,5" Margin="0,0,6,0"
+                        ToolTip="Rename the selected watchlist." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Delete list" Command="{Binding DeleteListCommand}" Padding="10,5" Margin="0,0,6,0"
+                        ToolTip="Remove the selected watchlist and its entries." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Reload local lists" Command="{Binding LoadCommand}" Padding="10,5"
+                        ToolTip="Reload watchlists from local storage without contacting a provider." ToolTipService.ShowOnDisabled="True" />
+            </WrapPanel>
+            <ComboBox ItemsSource="{Binding Lists}" SelectedItem="{Binding SelectedList}" DisplayMemberPath="Name"
+                      Margin="0,12,0,10" MaxWidth="350" HorizontalAlignment="Left" MinWidth="220"
+                      ToolTip="Select a local watchlist." AutomationProperties.Name="Selected watchlist" />
+            <WrapPanel>
+                <TextBlock Text="Symbol" VerticalAlignment="Center" Margin="0,0,6,0" />
+                <TextBox Width="120" Text="{Binding Symbol, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0"
+                         ToolTip="Enter the listing symbol to add." AutomationProperties.Name="Symbol" />
+                <TextBlock Text="Exchange (optional)" VerticalAlignment="Center" Margin="0,0,6,0" />
+                <TextBox Width="100" Text="{Binding Exchange, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0"
+                         ToolTip="Enter an exchange code to distinguish listings with the same symbol." AutomationProperties.Name="Exchange" />
+                <Button Content="Add listing" Command="{Binding AddEntryCommand}" Padding="10,5"
+                        ToolTip="Add this symbol and optional exchange to the selected list." ToolTipService.ShowOnDisabled="True" />
+            </WrapPanel>
+            <DataGrid ItemsSource="{Binding Entries}" SelectedItem="{Binding SelectedEntry}"
+                      IsReadOnly="True" AutoGenerateColumns="False" Height="230" Margin="0,10"
+                      ToolTip="Select a listing to remove or reorder it." AutomationProperties.Name="Watchlist entries">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Symbol" Binding="{Binding Symbol}" Width="*" />
+                    <DataGridTextColumn Header="Exchange" Binding="{Binding Exchange, TargetNullValue=Not specified}" Width="*" />
+                </DataGrid.Columns>
+            </DataGrid>
+            <WrapPanel>
+                <Button Content="Move up" Command="{Binding MoveUpCommand}" Padding="10,5" Margin="0,0,6,0"
+                        ToolTip="Move the selected listing up." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Move down" Command="{Binding MoveDownCommand}" Padding="10,5" Margin="0,0,6,0"
+                        ToolTip="Move the selected listing down." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Remove listing" Command="{Binding DeleteEntryCommand}" Padding="10,5"
+                        ToolTip="Remove the selected listing from this watchlist." ToolTipService.ShowOnDisabled="True" />
+            </WrapPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

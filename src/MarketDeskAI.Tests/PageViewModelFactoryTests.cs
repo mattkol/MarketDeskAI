@@ -20,6 +20,7 @@ public sealed class PageViewModelFactoryTests
             ["portfolio"] = typeof(PortfolioPageViewModel),
             ["compare"] = typeof(ComparePageViewModel),
             ["alerts"] = typeof(AlertsPageViewModel),
+            ["reference-data"] = typeof(ReferencePageViewModel),
             ["news"] = typeof(NewsEventsPageViewModel),
             ["assistant"] = typeof(AiAssistantPageViewModel),
             ["data-sources"] = typeof(DataSourcesPageViewModel),

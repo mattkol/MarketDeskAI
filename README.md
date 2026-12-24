@@ -29,6 +29,16 @@ Sample mode contains only `DEMO` and `EXAMPLE`, so real symbols such as `MSFT` r
 
 Ticker requests show an indeterminate progress bar while the request and local usage update are running; their completion percentage is not known.
 
+**Watchlists** supports local lists of symbols and optional exchange codes, including reordering and removal. It never requests market data. From Ticker Search, select **Load local watchlists**, choose a list and add the selected listing. Lists are stored separately in `%LOCALAPPDATA%\MarketDeskAI\local-workspace.db` and remain on this device.
+
+**Portfolio** stores optional holdings and per-unit cost basis in the same local workspace database. Select a holding and choose **Load selected close** to calculate its market value and gain; an uncached Marketstack history page uses one request. Quotes are not automatically refreshed or retained as portfolio data, and totals are separated by currency without conversion. A total market value is unavailable until all holdings in that currency have matching-currency closes.
+
+**Alerts** are local and tied to either sample or Marketstack mode and a specific symbol/exchange. They evaluate when EOD history is explicitly loaded in Ticker Search, Portfolio or Compare, including cached results, and show the observation date, source, retrieval time and staleness. Above/below comparisons are strict. Close-price thresholds require an explicitly entered currency matching the reported close; daily percentage changes require a previous close on the retrieved page with the same known currency. Results are blank when those requirements are not met. Previously saved results remain blank until re-evaluated, and existing close-price alerts must be edited to specify their threshold currency. They do not poll, monitor intraday prices, or deliver background notifications.
+
+**Compare** explicitly loads the first history page for two or three symbol/exchange pairs. Its editable start date defaults to September 25, 2026, moving forward as needed to stay within the last year. In Marketstack mode, use **Check local usage** for the local quota estimate before each comparison, then select a listing and **Load next page** to load one more cached or requested page, even when the loaded pages have no shared dates. Each uncached Marketstack page may use one request. It aligns dates with a valid close for every series and normalizes each to 100 on the first shared date; coverage is marked partial while more pages are reported. If currency is missing, it is shown as unknown and the normalized change assumes a consistent currency; the result can be misleading if the currency changed. Known changes of currency within a listing are rejected. The status identifies conflicting dates and offers **Use suggested start date** to exclude older currencies from the loaded data; that button makes no request, and the next comparison may use requests for the new range. This does not correct or convert any prices, and other pages or listings can still contain conflicts. Pages retrieved at different times can change; detected overlapping pages or changed totals require a new comparison. Comparison CSV includes coverage and each row's own currency, source, retrieval time and staleness, and flags unverified currency consistency. Comparison and visible-page Ticker Search history CSV exports include close currency and reported volume units. Text fields that could be interpreted as spreadsheet formulas are prefixed with an apostrophe.
+
+**Reference Data** searches the current mode's cached first ticker-catalog page for exchange codes, and the device's installed system data for currencies and timezones. Cached exchange codes are partial, and the system datasets are not Marketstack reference data. In Marketstack mode, **Show cached provider page** reads the first cached provider page without a request; **Load provider page**, **Refresh provider page** and **Load next provider page** explicitly load documented exchange, currency or timezone pages. An uncached page or refresh may use one request; **Previous provider page** reads only from cache. Search filters only the loaded page; source, retrieval time, staleness and remaining pages are shown. Inclusion of an exchange does not guarantee EOD coverage. Provider response shapes and account entitlement have not been verified against a live account.
+
 Marketstack history is scoped to the selected ticker and exchange MIC so listings with the same symbol are not mixed. If a listing has no exchange MIC, the app cannot safely load its live history.
 
 Search results without a provider-supplied name display "Name unavailable"; a usable ticker symbol is still required.
@@ -54,7 +64,7 @@ Existing `request-budget.json` data is imported once, and entries in the old `Ma
 | `src/MarketDeskAI` | WPF views, ScottPlot charts, window and dependency injection. Views do not call HTTP or storage directly. |
 | `src/MarketDeskAI.Tests` | Mocked HTTP, market-data workflow, navigation, settings, persistence, DPAPI, and dispatcher tests. |
 
-Dependency direction is `MarketDeskAI -> Core -> Services`, with the app also referencing Services for dependency injection and Tests referencing each project. Core targets `net11.0`, while the app targets `net11.0-windows10.0.19041` for WPF. The DPAPI implementation is Windows-only. Ticker Search and Settings are implemented; other feature routes remain placeholders.
+Dependency direction is `MarketDeskAI -> Core -> Services`, with the app also referencing Services for dependency injection and Tests referencing each project. Core targets `net11.0`, while the app targets `net11.0-windows10.0.19041` for WPF. The DPAPI implementation is Windows-only. Overview, Ticker Search, Watchlists, Portfolio, Compare, Alerts, Reference Data, and Settings are implemented; other feature routes remain placeholders.
 
 ### Task execution and UI dispatch
 
@@ -92,8 +102,14 @@ Phase 2 implementation is complete. The Release build and automated tests cover 
 
 An end-to-end interactive Windows smoke test and physical chart mouse interaction have not been fully verified. Marketstack authentication, actual response shapes, account entitlements, and provider quota have not been independently verified by the automated tests; no live request or user credential was used for this closeout.
 
+## Phase 3 status
+
+The local workspace, comparisons, alerts and reference views are implemented and covered by offline tests, including an isolated synthetic WPF smoke test. An end-to-end interactive Windows smoke test remains incomplete.
+
+The cached September 24, 2026 MSFT@XNAS observation is labelled EUR, including after a user-initiated refresh. The app does not retain the raw response, so the label's provenance and correctness are not independently established. The data has not been relabelled or converted.
+
 ## Current limitations
 
 - Marketstack responses and account entitlements have not been independently verified by a live integration test. Provider response or plan changes may require updates.
 - The local request count is not synchronized with Marketstack, and historical paging displays one page at a time.
-- Dashboard, watchlists, portfolio, comparison, alerts, reference data, news, and assistant features remain placeholders.
+- Market overview, news, and assistant features remain placeholders.

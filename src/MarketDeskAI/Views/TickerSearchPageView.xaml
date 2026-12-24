@@ -61,6 +61,16 @@
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock Text="{Binding SearchStatus}" TextWrapping="Wrap" Foreground="#64748B" Margin="0,5,0,0" />
+            <WrapPanel Margin="0,8,0,0">
+                <Button Content="Load local watchlists" Command="{Binding LoadWatchlistsCommand}" Padding="10,5" Margin="0,0,6,0"
+                        ToolTip="Read local watchlists without contacting a market data provider." ToolTipService.ShowOnDisabled="True" />
+                <ComboBox ItemsSource="{Binding Watchlists}" SelectedItem="{Binding SelectedWatchlist}" DisplayMemberPath="Name"
+                          Width="180" Margin="0,0,6,0" ToolTip="Choose the local watchlist for the selected ticker."
+                          AutomationProperties.Name="Target watchlist" />
+                <Button Content="Add selected to watchlist" Command="{Binding AddToWatchlistCommand}" Padding="10,5"
+                        ToolTip="Add the selected ticker and its exchange to the selected local watchlist." ToolTipService.ShowOnDisabled="True" />
+            </WrapPanel>
+            <TextBlock Text="{Binding WatchlistStatus}" TextWrapping="Wrap" Foreground="#64748B" Margin="0,5,0,0" />
             <WrapPanel Margin="0,10">
                 <Button Content="Load ticker details" Command="{Binding DetailCommand}" Padding="12,5" Margin="0,0,6,0"
                         ToolTip="Load details for the selected ticker, using cached data when available." ToolTipService.ShowOnDisabled="True" />
@@ -85,6 +95,9 @@
                         ToolTip="Reload history for the selected listing and date range." ToolTipService.ShowOnDisabled="True" />
                 <Button Content="Next history page" Command="{Binding NextHistoryCommand}" IsEnabled="{Binding HistoryHasNext}" Padding="12,5"
                         ToolTip="Load the next history page when one is available." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Export visible history" Command="{Binding ExportHistoryCommand}" Padding="12,5" Margin="6,0,0,0"
+                        ToolTip="Save the currently displayed history page with source, currency and reported volume units to CSV."
+                        ToolTipService.ShowOnDisabled="True" />
             </WrapPanel>
             <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Foreground="#334155" Margin="0,4" />
             <TextBlock Text="{Binding BudgetStatus}" TextWrapping="Wrap" Foreground="#64748B" Margin="0,0,0,8" />

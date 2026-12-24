@@ -7,7 +7,7 @@ namespace MarketDeskAI.Tests;
 public sealed class ShellViewModelTests
 {
     [Fact]
-    public async Task InitializeAsyncLoadsSavedStartPageAndExposesElevenRoutes()
+    public async Task InitializeAsyncLoadsSavedStartPageAndExposesTwelveRoutes()
     {
         var settingsStore = new TestSettingsStore(
             new AppSettings { StartupPageId = "ticker-search" });
@@ -20,7 +20,7 @@ public sealed class ShellViewModelTests
 
         await viewModel.InitializeAsync();
 
-        Assert.Equal(11, viewModel.NavigationItems.Count);
+        Assert.Equal(12, viewModel.NavigationItems.Count);
         Assert.Equal("ticker-search", viewModel.CurrentPage.Id);
         Assert.IsType<TickerSearchPageViewModel>(viewModel.CurrentPage);
         Assert.Contains(viewModel.NavigationItems, item => item.Id == "ticker-search" && item.IsSelected);

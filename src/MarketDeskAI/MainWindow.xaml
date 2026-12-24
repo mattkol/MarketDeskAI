@@ -90,6 +90,9 @@
         <DataTemplate DataType="{x:Type vm:AlertsPageViewModel}">
             <views:AlertsPageView />
         </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:ReferencePageViewModel}">
+            <views:ReferencePageView />
+        </DataTemplate>
         <DataTemplate DataType="{x:Type vm:NewsEventsPageViewModel}">
             <views:NewsEventsPageView />
         </DataTemplate>

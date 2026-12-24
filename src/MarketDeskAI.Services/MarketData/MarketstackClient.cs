@@ -7,7 +7,7 @@ using MarketDeskAI.Services.Models;
 
 namespace MarketDeskAI.Services.MarketData;
 
-public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore credentials, RequestBudget budget) : IMarketDataClient
+public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore credentials, RequestBudget budget) : IMarketDataClient, IReferenceDataClient
 {
     public const string CredentialName = MarketstackCredential.Name;
     private const int PageSize = 100;
@@ -20,6 +20,41 @@ public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore cr
         var filter = term.Length == 0 ? "" : $"search={Uri.EscapeDataString(term)}&";
         using var json = await GetAsync($"tickerslist?{filter}limit={PageSize}&offset={offset}", cancellationToken);
         return ReadPage(json.RootElement, offset, ReadSearchTicker, "ticker records");
+    }
+
+    public async Task<MarketPage<MarketReference>> GetReferenceAsync(ReferenceCategory category, int offset, CancellationToken token)
+    {
+        ValidateOffset(offset);
+        var endpoint = category switch
+        {
+            ReferenceCategory.Exchanges => "exchanges",
+            ReferenceCategory.Currencies => "currencies",
+            ReferenceCategory.Timezones => "timezones",
+            _ => throw new ArgumentOutOfRangeException(nameof(category))
+        };
+        using var json = await GetAsync($"{endpoint}?limit={PageSize}&offset={offset}", token);
+        return ReadPage(json.RootElement, offset, row => ReadReference(row, category), "reference records");
+    }
+
+    private static MarketReference ReadReference(JsonElement row, ReferenceCategory category)
+    {
+        string? Read(string name) => ReadSearchString(row, name, $"reference {name}");
+        string Required(string name) => Read(name) is { } value && !string.IsNullOrWhiteSpace(value)
+            ? value : throw new FormatException();
+        string Details(params (string Label, string? Value)[] values) =>
+            string.Join("; ", values.Where(value => !string.IsNullOrWhiteSpace(value.Value))
+                .Select(value => $"{value.Label}: {value.Value}"));
+        return category switch
+        {
+            ReferenceCategory.Exchanges => new(Required("mic"), Read("name") ?? "Name unavailable",
+                Details(("Acronym", Read("acronym")), ("Country", Read("country")), ("Country code", Read("country_code")),
+                    ("City", Read("city")), ("Website", Read("website")))),
+            ReferenceCategory.Currencies => new(Required("code"), Read("name") ?? "Name unavailable",
+                Details(("Symbol", Read("symbol")), ("Native symbol", Read("symbol_native")))),
+            ReferenceCategory.Timezones => new(Required("timezone"), Read("abbr") ?? "Abbreviation unavailable",
+                Details(("Daylight abbreviation", Read("abbr_dst")))),
+            _ => throw new ArgumentOutOfRangeException(nameof(category))
+        };
     }
 
     public async Task<Ticker> GetTickerAsync(string symbol, CancellationToken cancellationToken)
@@ -127,7 +162,8 @@ public sealed class MarketstackClient(HttpClient httpClient, ICredentialStore cr
             var total = pagination.GetProperty("total").GetInt32();
             responsePart = recordDescription;
             var items = root.GetProperty("data").EnumerateArray().Select(map).ToArray();
-            if (offset != requestedOffset || count < 0 || count > PageSize || total < 0 || count != items.Length || offset + (long)count > total)
+            if (offset != requestedOffset || count < 0 || count > PageSize || total < 0 || count != items.Length ||
+                offset + (long)count > total || (count == 0 && offset < total))
                 throw InvalidResponse("pagination counts");
             return new(items, offset, count, total);
         }

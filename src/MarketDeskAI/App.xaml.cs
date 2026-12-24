@@ -26,6 +26,7 @@ public partial class App : System.Windows.Application
             {
                 services.AddSingleton<IUiDispatcher>(_ => new UIDispatcher(Dispatcher));
                 services.AddSingleton<TaskRunner>();
+                services.AddSingleton<ISaveCsvPicker, SaveCsvPicker>();
                 services.AddSingleton<ISettingsStore, JsonSettingsStore>();
                 AddMarketDataServices(services);
                 services.AddSingleton<INavigationService, NavigationService>();
@@ -37,6 +38,7 @@ public partial class App : System.Windows.Application
                 services.AddSingleton<PageViewModel, PortfolioPageViewModel>();
                 services.AddSingleton<PageViewModel, ComparePageViewModel>();
                 services.AddSingleton<PageViewModel, AlertsPageViewModel>();
+                services.AddSingleton<PageViewModel, ReferencePageViewModel>();
                 services.AddSingleton<PageViewModel, NewsEventsPageViewModel>();
                 services.AddSingleton<PageViewModel, AiAssistantPageViewModel>();
                 services.AddSingleton<PageViewModel, DataSourcesPageViewModel>();
@@ -69,6 +71,9 @@ public partial class App : System.Windows.Application
         services.AddSingleton<SampleMarketDataClient>();
         services.AddSingleton<MarketDataService>();
         services.AddSingleton<IMarketDataService>(provider => provider.GetRequiredService<MarketDataService>());
+        services.AddSingleton<IReferenceDataService>(provider => provider.GetRequiredService<MarketDataService>());
+        services.AddSingleton<ILocalWorkspaceStore, LocalWorkspaceStore>();
+        services.AddSingleton<IAlertEvaluator, AlertEvaluator>();
     }
 
     protected override async void OnExit(ExitEventArgs e)

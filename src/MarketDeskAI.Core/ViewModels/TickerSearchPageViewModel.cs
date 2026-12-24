@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Security.Cryptography;
 using System.Text.Json;
+using MarketDeskAI.Core.Abstractions;
 using MarketDeskAI.Core.Infrastructure.Concurrency;
 using MarketDeskAI.Services.Abstractions;
 using MarketDeskAI.Services.MarketData;
@@ -16,6 +17,9 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     private readonly SettingsPageViewModel _settings;
     private readonly IRequestBudget _budget;
     private readonly TaskRunner _taskRunner;
+    private readonly IAlertEvaluator? _alertEvaluator;
+    private readonly ILocalWorkspaceStore? _workspace;
+    private readonly ISaveCsvPicker? _csvPicker;
     private string _query = "DEMO";
     private Ticker? _selectedTicker;
     private Ticker? _detail;
@@ -35,6 +39,9 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     private DateTime _from = DateTime.UtcNow.Date.AddMonths(-3);
     private DateTime _to = DateTime.UtcNow.Date;
     private IReadOnlyList<EodBar> _history = Array.Empty<EodBar>();
+    private MarketSnapshot<MarketPage<EodBar>>? _historySnapshot;
+    private Watchlist? _selectedWatchlist;
+    private string _watchlistStatus = "Load local watchlists to add a selected listing.";
     private bool _busy;
     private bool _requestInProgress;
     private int _activeOperations;
@@ -44,13 +51,17 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     private int _queryVersion;
     private int? _restoredQueryVersion;
 
-    public TickerSearchPageViewModel(IMarketDataService marketData, SettingsPageViewModel settings, IRequestBudget budget, TaskRunner taskRunner)
+    public TickerSearchPageViewModel(IMarketDataService marketData, SettingsPageViewModel settings, IRequestBudget budget, TaskRunner taskRunner,
+        IAlertEvaluator? alertEvaluator = null, ILocalWorkspaceStore? workspace = null, ISaveCsvPicker? csvPicker = null)
         : base(PageCatalog.All.Single(page => page.Id == "ticker-search"))
     {
         _marketData = marketData;
         _settings = settings;
         _budget = budget;
         _taskRunner = taskRunner;
+        _alertEvaluator = alertEvaluator;
+        _workspace = workspace;
+        _csvPicker = csvPicker;
         _settings.PropertyChanged += OnSettingsChanged;
         SearchCommand = new AsyncRelayCommand(() => SearchAsync(false, false));
         BrowseCommand = new AsyncRelayCommand(BrowseAsync);
@@ -62,6 +73,9 @@ public sealed class TickerSearchPageViewModel : PageViewModel
         RefreshHistoryCommand = new AsyncRelayCommand(() => LoadHistoryAsync(true, false));
         NextHistoryCommand = new AsyncRelayCommand(() => LoadHistoryAsync(false, true));
         CheckUsageCommand = new AsyncRelayCommand(CheckUsageAsync);
+        LoadWatchlistsCommand = new AsyncRelayCommand(LoadWatchlistsAsync);
+        AddToWatchlistCommand = new AsyncRelayCommand(AddToWatchlistAsync);
+        ExportHistoryCommand = new AsyncRelayCommand(ExportHistoryAsync);
     }
 
     public string Query
@@ -103,6 +117,9 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     public bool IsProgressIndeterminate => !_progress.HasValue;
     public double ProgressValue => _progress.GetValueOrDefault();
     public ObservableCollection<Ticker> Results { get; } = [];
+    public ObservableCollection<Watchlist> Watchlists { get; } = [];
+    public Watchlist? SelectedWatchlist { get => _selectedWatchlist; set => SetProperty(ref _selectedWatchlist, value); }
+    public string WatchlistStatus { get => _watchlistStatus; private set => SetProperty(ref _watchlistStatus, value); }
     public AsyncRelayCommand SearchCommand { get; }
     public AsyncRelayCommand BrowseCommand { get; }
     public AsyncRelayCommand RefreshSearchCommand { get; }
@@ -113,6 +130,9 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     public AsyncRelayCommand RefreshHistoryCommand { get; }
     public AsyncRelayCommand NextHistoryCommand { get; }
     public AsyncRelayCommand CheckUsageCommand { get; }
+    public AsyncRelayCommand LoadWatchlistsCommand { get; }
+    public AsyncRelayCommand AddToWatchlistCommand { get; }
+    public AsyncRelayCommand ExportHistoryCommand { get; }
 
     public Task InitializeCatalogAsync()
     {
@@ -150,11 +170,39 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     private Task<MarketSnapshot<Ticker>> ReadTickerWorkAsync(bool sample, string symbol, bool refresh, CancellationToken token) =>
         _marketData.GetTickerAsync(sample, symbol, refresh, token);
 
-    private Task<MarketSnapshot<MarketPage<EodBar>>> ReadHistoryWorkAsync(
-        bool sample, string symbol, string? exchange, DateOnly from, DateOnly to, int offset, bool refresh, CancellationToken token) =>
-        _marketData.GetHistoryAsync(sample, symbol, exchange, from, to, offset, refresh, token);
+    private async Task<EvaluatedHistory> ReadHistoryWorkAsync(
+        bool sample, string symbol, string? exchange, DateOnly from, DateOnly to, int offset, bool refresh, CancellationToken token)
+    {
+        var result = await _marketData.GetHistoryAsync(sample, symbol, exchange, from, to, offset, refresh, token);
+        return await EodAlertEvaluation.EvaluateAsync(_alertEvaluator, sample, symbol, exchange, result, token);
+    }
 
     private Task<int> ReadBudgetWorkAsync(CancellationToken token) => _budget.GetUsedAsync(token);
+    private Task<LocalWorkspace> ReadWatchlistsWorkAsync(CancellationToken token) => _workspace!.ReadAsync(token);
+    private Task<LocalWorkspace> AddWatchlistEntryWorkAsync(Guid id, WatchlistEntry entry, CancellationToken token) =>
+        _workspace!.UpdateAsync(state =>
+        {
+            var list = state.Watchlists.FirstOrDefault(item => item.Id == id)
+                ?? throw new LocalWorkspaceConflictException("The selected watchlist no longer exists. Reload local watchlists.");
+            if (list.Entries.Any(item => string.Equals(item.Symbol, entry.Symbol, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(item.Exchange ?? "", entry.Exchange ?? "", StringComparison.OrdinalIgnoreCase)))
+                throw new LocalWorkspaceConflictException("That listing is already in the selected watchlist.");
+            return state with
+            {
+                Watchlists = state.Watchlists.Select(item => item.Id == id
+                    ? item with { Entries = [.. item.Entries, entry] } : item).ToArray()
+            };
+        }, token);
+    private Task WriteHistoryCsvWorkAsync(string path, string csv, CancellationToken token) => File.WriteAllTextAsync(path, csv, token);
+
+    private void ApplyWatchlistsOnUi(LocalWorkspace workspace, Guid? selectedId, string status)
+    {
+        Watchlists.Clear();
+        foreach (var list in workspace.Watchlists) Watchlists.Add(list);
+        SelectedWatchlist = Watchlists.FirstOrDefault(list => list.Id == selectedId) ?? Watchlists.FirstOrDefault();
+        WatchlistStatus = status;
+    }
+    private void HistoryExportedOnUi() => Status = "Visible history page exported to CSV.";
 
     private void ApplyCachedCatalogOnUi(MarketSnapshot<MarketPage<Ticker>>? result, int generation, bool sample, int originalQueryVersion)
     {
@@ -225,14 +273,18 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     }
 
     private void ApplyHistoryOnUi(
-        MarketSnapshot<MarketPage<EodBar>> result, string symbol, string? exchange, DateOnly from, DateOnly to, string context)
+        EvaluatedHistory history, string symbol, string? exchange, DateOnly from, DateOnly to, string context)
     {
+        var result = history.Snapshot;
+        _historySnapshot = result;
         History = result.Data.Items;
         _historyOffset = result.Data.Offset + result.Data.Count;
         _historyContext = context;
         HistoryHasNext = result.Data.HasNext;
         HistoryStatus = Describe(result.Source, result.RetrievedAt, result.IsStale, $"{symbol} ({exchange}) EOD {from:yyyy-MM-dd} to {to:yyyy-MM-dd}; {result.Data.Count} of {result.Data.Total} rows.");
-        Status = "History loaded.";
+        Status = history.AlertEvaluationFailed
+            ? "History loaded, but local alert evaluation failed. Check local workspace storage."
+            : "History loaded.";
     }
 
     private void SetProgressOnUi(double? value)
@@ -274,6 +326,49 @@ public sealed class TickerSearchPageViewModel : PageViewModel
     #endregion
 
     #region TaskRunner calls
+
+    private Task LoadWatchlistsAsync() => RunWatchlistAsync(ReadWatchlistsWorkAsync, SelectedWatchlist?.Id, "Local watchlists loaded.");
+
+    private Task AddToWatchlistAsync()
+    {
+        if (SelectedTicker is null || SelectedWatchlist is null)
+        {
+            WatchlistStatus = "Select a ticker and a local watchlist first.";
+            return Task.CompletedTask;
+        }
+        var id = SelectedWatchlist.Id;
+        var entry = new WatchlistEntry(SelectedTicker.Symbol, SelectedTicker.Exchange);
+        return RunWatchlistAsync(token => AddWatchlistEntryWorkAsync(id, entry, token), id, "Listing added to the selected watchlist.");
+    }
+
+    private async Task RunWatchlistAsync(Func<CancellationToken, Task<LocalWorkspace>> work, Guid? selectedId, string status)
+    {
+        if (_workspace is null) { WatchlistStatus = "Local watchlists are unavailable."; return; }
+        BeginOperationOnUi();
+        try { await _taskRunner.ExecuteAsync(work, result => ApplyWatchlistsOnUi(result, selectedId, status)); }
+        catch (LocalWorkspaceConflictException ex) { WatchlistStatus = ex.Message; }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            WatchlistStatus = "Local watchlists could not be accessed or are invalid.";
+        }
+        finally { FinishOperationOnUi(); }
+    }
+
+    private async Task ExportHistoryAsync()
+    {
+        if (_historySnapshot is null || _historySnapshot.Data.Items.Count == 0) { Status = "Load history before exporting."; return; }
+        if (_csvPicker is null) { Status = "CSV export is unavailable."; return; }
+        var path = _csvPicker.PickPath();
+        if (path is null) return;
+        var csv = HistoryCsv.Create(_historySnapshot);
+        BeginOperationOnUi();
+        try { await _taskRunner.ExecuteAsync(token => WriteHistoryCsvWorkAsync(path, csv, token), HistoryExportedOnUi); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Status = "History CSV could not be saved to the selected location.";
+        }
+        finally { FinishOperationOnUi(); }
+    }
 
     private async Task RestoreCatalogAsync(int generation, bool sample)
     {

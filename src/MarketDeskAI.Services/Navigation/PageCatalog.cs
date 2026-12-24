@@ -12,6 +12,7 @@ public static class PageCatalog
         new("portfolio", "Portfolio", "Track a local portfolio and its positions."),
         new("compare", "Compare", "Compare instruments side by side."),
         new("alerts", "Alerts", "Review and manage local price alerts."),
+        new("reference-data", "Reference Data", "Explore cached exchanges and system currency and timezone data."),
         new("news", "News & Events", "Review market news and upcoming events."),
         new("assistant", "AI Assistant", "Explore optional assistant workflows."),
         new("data-sources", "Data Sources", "Configure market-data and AI providers."),

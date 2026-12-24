@@ -8,13 +8,46 @@ using Microsoft.Data.Sqlite;
 
 namespace MarketDeskAI.Services.MarketData;
 
-public sealed class MarketDataService(IMarketDataClient live, SampleMarketDataClient sample, string? cacheDirectory = null, TimeProvider? clock = null) : IMarketDataService
+public sealed class MarketDataService(IMarketDataClient live, SampleMarketDataClient sample, string? cacheDirectory = null, TimeProvider? clock = null) : IMarketDataService, IReferenceDataService
 {
     private readonly string _cacheDirectory = cacheDirectory ?? Path.Combine(
         MarketDatabase.DefaultDirectory, "MarketCache");
     private readonly MarketDatabase _database = new(MarketDatabase.DatabasePath(
         cacheDirectory is null ? MarketDatabase.DefaultDirectory : Path.GetFullPath(cacheDirectory)));
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+    public async Task<MarketSnapshot<MarketPage<MarketReference>>?> GetCachedReferenceAsync(ReferenceCategory category, int offset, CancellationToken token)
+    {
+        var result = await ReadCachedAsync<MarketPage<MarketReference>>(false, ReferenceCacheKey(category, offset), token);
+        if (result is not null) ValidateReferencePage(result.Data, offset);
+        return result;
+    }
+
+    public async Task<MarketSnapshot<MarketPage<MarketReference>>> GetReferenceAsync(ReferenceCategory category, int offset, bool refresh, CancellationToken token)
+    {
+        var result = await GetAsync(false, ReferenceCacheKey(category, offset), refresh,
+            client => client is IReferenceDataClient references
+                ? references.GetReferenceAsync(category, offset, token)
+                : throw new InvalidOperationException("The selected provider does not support reference data."), token);
+        ValidateReferencePage(result.Data, offset);
+        return result;
+    }
+
+    private static string ReferenceCacheKey(ReferenceCategory category, int offset)
+    {
+        if (!Enum.IsDefined(category)) throw new ArgumentOutOfRangeException(nameof(category));
+        if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset));
+        return $"reference|{category}|{offset}";
+    }
+
+    private static void ValidateReferencePage(MarketPage<MarketReference> page, int offset)
+    {
+        if (page.Items is null || page.Offset != offset || page.Count < 0 || page.Count != page.Items.Count ||
+            page.Total < 0 || page.Offset + (long)page.Count > page.Total ||
+            (page.Count == 0 && page.Offset < page.Total) ||
+            page.Items.Any(item => item is null || string.IsNullOrWhiteSpace(item.Code) || item.Name is null || item.Details is null))
+            throw new InvalidDataException("A cached reference page is invalid.");
+    }
 
     public async Task<MarketSnapshot<MarketPage<Ticker>>?> GetCachedCatalogAsync(bool useSample, CancellationToken token)
     {

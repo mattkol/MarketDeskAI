@@ -10,3 +10,7 @@ public sealed record MarketPage<T>(IReadOnlyList<T> Items, int Offset, int Count
 }
 
 public sealed record MarketSnapshot<T>(T Data, string Source, DateTimeOffset RetrievedAt, bool IsStale);
+
+public enum ReferenceCategory { Exchanges, Currencies, Timezones }
+
+public sealed record MarketReference(string Code, string Name, string Details);

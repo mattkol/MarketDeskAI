@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using MarketDeskAI.Core.Abstractions;
 using MarketDeskAI.Core.ViewModels;
 using MarketDeskAI.Services.Abstractions;
 using MarketDeskAI.Services.MarketData;
@@ -10,6 +11,112 @@ namespace MarketDeskAI.Tests;
 
 public sealed class MarketstackClientTests
 {
+    [Fact]
+    public async Task CompareHandlesMockedMarketstackEodWithoutCurrencyUsingExplicitRequests()
+    {
+        var date = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1));
+        using var fixture = new Fixture(
+            $$"""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"symbol":"AAPL","exchange":"XNAS","date":"{{date:yyyy-MM-dd}}T00:00:00Z","close":100,"volume":1000}]}""",
+            $$"""{"pagination":{"offset":0,"count":1,"total":1},"data":[{"symbol":"MSFT","exchange":"XNAS","date":"{{date:yyyy-MM-dd}}T00:00:00Z","close":200,"volume":2000}]}""");
+        var market = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings())) { UseSampleData = false };
+        var page = new ComparePageViewModel(market, settings, TestTaskRunner.Create(), new TestPicker(), new NoopAlerts(), fixture.Budget)
+        {
+            Listings = "AAPL@XNAS, MSFT@XNAS"
+        };
+        await page.CheckUsageCommand.ExecuteAsync();
+        await page.CompareCommand.ExecuteAsync();
+        Assert.Equal(2, page.Results.Count);
+        Assert.All(page.Results, item =>
+        {
+            Assert.Equal("Unknown", item.CurrencyDisplay);
+            Assert.Equal(100m, Assert.Single(item.Points).Normalized);
+        });
+        Assert.Contains("currency consistency cannot be verified", page.CurrencyStatus);
+        Assert.Equal(2, fixture.Handler.Calls);
+        Assert.Equal(2, await fixture.Budget.GetUsedAsync());
+
+        await page.CheckUsageCommand.ExecuteAsync();
+        await page.CompareCommand.ExecuteAsync();
+        Assert.Equal(2, page.Results.Count);
+        Assert.Equal(2, fixture.Handler.Calls);
+    }
+
+    [Fact]
+    public async Task MapsDocumentedReferencePagesAndReservesOneRequestPerCall()
+    {
+        using var fixture = new Fixture(
+            """{"pagination":{"offset":0,"count":1,"total":1},"data":[{"mic":"XNAS","name":"Fixture Exchange","acronym":"FX","country":"US","city":"New York"}]}""",
+            """{"pagination":{"offset":0,"count":1,"total":1},"data":[{"code":"USD","name":"US Dollar","symbol":"$","symbol_native":"$"}]}""",
+            """{"pagination":{"offset":0,"count":1,"total":1},"data":[{"timezone":"America/New_York","abbr":"EST","abbr_dst":"EDT"}]}""");
+        var exchange = Assert.Single((await fixture.Client.GetReferenceAsync(ReferenceCategory.Exchanges, 0, default)).Items);
+        var currency = Assert.Single((await fixture.Client.GetReferenceAsync(ReferenceCategory.Currencies, 0, default)).Items);
+        var zone = Assert.Single((await fixture.Client.GetReferenceAsync(ReferenceCategory.Timezones, 0, default)).Items);
+        Assert.Equal("XNAS", exchange.Code);
+        Assert.Contains("Country: US", exchange.Details);
+        Assert.Equal("USD", currency.Code);
+        Assert.Contains("Native symbol: $", currency.Details);
+        Assert.Equal("America/New_York", zone.Code);
+        Assert.Contains("EDT", zone.Details);
+        Assert.Contains("/v2/exchanges?", fixture.Handler.Paths[0]);
+        Assert.Contains("/v2/currencies?", fixture.Handler.Paths[1]);
+        Assert.Contains("/v2/timezones?", fixture.Handler.Paths[2]);
+        Assert.Equal(3, await fixture.Budget.GetUsedAsync());
+    }
+
+    [Fact]
+    public async Task ReferencePagesAreExplicitCachedStaleAndIsolatedFromSampleMode()
+    {
+        using var fixture = new Fixture(
+            """{"pagination":{"offset":0,"count":1,"total":2},"data":[{"mic":"XNAS","name":"One"}]}""",
+            """{"pagination":{"offset":1,"count":1,"total":2},"data":[{"mic":"XNYS","name":"Two"}]}""");
+        var clock = new TestClock { Now = DateTimeOffset.UtcNow };
+        var service = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory, clock);
+        var settings = new SettingsPageViewModel(new TestSettingsStore(new AppSettings())) { UseSampleData = false };
+        var page = new ReferencePageViewModel(service, settings, TestTaskRunner.Create(), service, fixture.Budget);
+        await page.RefreshAsync();
+        await page.CachedProviderCommand.ExecuteAsync();
+        Assert.Contains("No cached", page.Status);
+        Assert.Equal(0, fixture.Handler.Calls);
+        await page.LoadProviderCommand.ExecuteAsync();
+        Assert.Equal("XNAS", Assert.Single(page.Results).Code);
+        Assert.Contains("More provider pages", page.Status);
+        await page.NextProviderCommand.ExecuteAsync();
+        Assert.Equal("XNYS", Assert.Single(page.Results).Code);
+        Assert.Equal(2, fixture.Handler.Calls);
+
+        clock.Now = clock.Now.AddHours(25);
+        var reopened = new MarketDataService(fixture.Client, new SampleMarketDataClient(), fixture.CacheDirectory, clock);
+        var again = new ReferencePageViewModel(reopened, settings, TestTaskRunner.Create(), reopened, fixture.Budget);
+        await again.CachedProviderCommand.ExecuteAsync();
+        Assert.Equal("XNAS", Assert.Single(again.Results).Code);
+        Assert.Contains("stale", again.Status);
+        await again.NextProviderCommand.ExecuteAsync();
+        Assert.Equal("XNYS", Assert.Single(again.Results).Code);
+        await again.PreviousProviderCommand.ExecuteAsync();
+        Assert.Equal("XNAS", Assert.Single(again.Results).Code);
+        Assert.Equal(2, fixture.Handler.Calls);
+        settings.UseSampleData = true;
+        await again.LoadProviderCommand.ExecuteAsync();
+        Assert.Empty(again.Results);
+        Assert.Contains("Switch to Marketstack mode", again.Status);
+        Assert.Equal(2, await fixture.Budget.GetUsedAsync());
+    }
+
+    [Fact]
+    public async Task InvalidReferenceRecordsAndChangedEmptyPaginationAreRejected()
+    {
+        using var fixture = new Fixture(
+            """{"pagination":{"offset":0,"count":1,"total":1},"data":[{"name":"Missing MIC"}]}""",
+            """{"pagination":{"offset":0,"count":0,"total":1},"data":[]}""");
+        var first = await Assert.ThrowsAsync<MarketDataException>(() =>
+            fixture.Client.GetReferenceAsync(ReferenceCategory.Exchanges, 0, default));
+        var second = await Assert.ThrowsAsync<MarketDataException>(() =>
+            fixture.Client.GetReferenceAsync(ReferenceCategory.Currencies, 0, default));
+        Assert.Equal(MarketDataError.InvalidResponse, first.Error);
+        Assert.Equal(MarketDataError.InvalidResponse, second.Error);
+    }
+
     [Fact]
     public async Task MapsSearchDetailAndHistoryFromV2Responses()
     {
@@ -33,6 +140,16 @@ public sealed class MarketstackClientTests
         Assert.Contains("/v2/tickers/ABC?", fixture.Handler.Paths[1]);
         Assert.Contains("/v2/eod?", fixture.Handler.Paths[2]);
         Assert.Contains("exchange=XNAS", fixture.Handler.Paths[2]);
+    }
+
+    [Fact]
+    public async Task HistoryPreservesEachProviderCurrencyWithoutInferringFromListing()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        using var fixture = new Fixture(
+            $$"""{"pagination":{"limit":100,"offset":0,"count":3,"total":3},"data":[{"symbol":"MSFT","exchange":"XNAS","date":"{{today:yyyy-MM-dd}}","close":100,"price_currency":"USD"},{"symbol":"MSFT","exchange":"XNAS","date":"{{today.AddDays(-1):yyyy-MM-dd}}","close":100,"price_currency":"EUR"},{"symbol":"MSFT","exchange":"XNAS","date":"{{today.AddDays(-2):yyyy-MM-dd}}","close":100}]}""");
+        var history = await fixture.Client.GetHistoryAsync("MSFT", "XNAS", today.AddDays(-2), today, 0, default);
+        Assert.Equal(new[] { "USD", "EUR", null }, history.Items.Select(item => item.Currency));
     }
 
     [Fact]
@@ -548,6 +665,13 @@ public sealed class MarketstackClientTests
     {
         public DateTimeOffset Now { get; set; }
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class TestPicker : ISaveCsvPicker { public string? PickPath() => null; }
+    private sealed class NoopAlerts : IAlertEvaluator
+    {
+        public Task EvaluateAsync(bool useSampleData, string symbol, string? exchange, MarketSnapshot<MarketPage<EodBar>> snapshot, CancellationToken token) =>
+            Task.CompletedTask;
     }
 
     private sealed class Fixture : IDisposable

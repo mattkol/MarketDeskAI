@@ -1,0 +1,91 @@
+<UserControl x:Class="MarketDeskAI.Views.PortfolioPageView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="24">
+            <ProgressBar Height="4" IsIndeterminate="True" Margin="0,0,0,8">
+                <ProgressBar.Style>
+                    <Style TargetType="ProgressBar">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </ProgressBar.Style>
+            </ProgressBar>
+            <Button Content="Cancel price load" Command="{Binding CancelPriceCommand}" IsEnabled="{Binding IsLoadingPrice}"
+                    HorizontalAlignment="Left" Padding="10,5" Margin="0,0,0,8"
+                    ToolTip="Cancel the current price load; a request already sent may count toward the provider quota."
+                    ToolTipService.ShowOnDisabled="True" />
+        <StackPanel IsEnabled="{Binding IsNotBusy}">
+            <TextBlock Text="Local portfolio" FontSize="20" FontWeight="SemiBold" />
+            <TextBlock Text="Holdings and cost basis stay on this device. Prices are end-of-day, not investment advice. No currency conversion is performed."
+                       TextWrapping="Wrap" Foreground="#475569" Margin="0,6,0,8" />
+            <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Margin="0,0,0,8" />
+            <TextBlock Text="Select a holding to edit it, or choose New holding. Cost is per unit in the specified currency." TextWrapping="Wrap" />
+            <WrapPanel Margin="0,8">
+                <TextBlock Text="Symbol " VerticalAlignment="Center" />
+                <TextBox Width="90" Text="{Binding Symbol, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0"
+                         ToolTip="Enter the listing symbol." AutomationProperties.Name="Holding symbol" />
+                <TextBlock Text="Exchange " VerticalAlignment="Center" />
+                <TextBox Width="85" Text="{Binding Exchange, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0"
+                         ToolTip="Enter an exchange code to distinguish the listing; required for live history." AutomationProperties.Name="Holding exchange" />
+                <TextBlock Text="Quantity " VerticalAlignment="Center" />
+                <TextBox Width="90" Text="{Binding Quantity, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0"
+                         ToolTip="Enter the positive number of units held." AutomationProperties.Name="Holding quantity" />
+                <TextBlock Text="Cost/unit " VerticalAlignment="Center" />
+                <TextBox Width="90" Text="{Binding CostPerUnit, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0"
+                         ToolTip="Enter the nonnegative purchase cost per unit." AutomationProperties.Name="Cost per unit" />
+                <TextBlock Text="Currency " VerticalAlignment="Center" />
+                <TextBox Width="55" Text="{Binding Currency, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="Enter the three-letter currency of the cost and quote." AutomationProperties.Name="Holding currency" />
+            </WrapPanel>
+            <WrapPanel Margin="0,0,0,8">
+                <Button Content="New holding" Command="{Binding NewCommand}" Padding="10,5" Margin="0,0,6,0"
+                        ToolTip="Clear the form to add a separate holding." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Save holding" Command="{Binding SaveCommand}" Padding="10,5" Margin="0,0,6,0"
+                        ToolTip="Save the new or edited holding locally." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Remove holding" Command="{Binding RemoveCommand}" Padding="10,5" Margin="0,0,6,0"
+                        ToolTip="Remove the selected local holding." ToolTipService.ShowOnDisabled="True" />
+                <Button Content="Reload local holdings" Command="{Binding LoadCommand}" Padding="10,5"
+                        ToolTip="Read holdings from local storage without contacting a provider." ToolTipService.ShowOnDisabled="True" />
+            </WrapPanel>
+            <DataGrid ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}" IsReadOnly="True"
+                      AutoGenerateColumns="False" Height="220"
+                      ToolTip="Select a holding to edit or load its closing price." AutomationProperties.Name="Portfolio holdings">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Symbol" Binding="{Binding Holding.Symbol}" Width="85" />
+                    <DataGridTextColumn Header="Exchange" Binding="{Binding Holding.Exchange}" Width="85" />
+                    <DataGridTextColumn Header="Quantity" Binding="{Binding Holding.Quantity}" Width="85" />
+                    <DataGridTextColumn Header="Cost/unit" Binding="{Binding Holding.CostPerUnit}" Width="85" />
+                    <DataGridTextColumn Header="Currency" Binding="{Binding Holding.Currency}" Width="75" />
+                    <DataGridTextColumn Header="Market value" Binding="{Binding MarketValue, TargetNullValue=Unavailable}" Width="100" />
+                    <DataGridTextColumn Header="Gain" Binding="{Binding Gain, TargetNullValue=Unavailable}" Width="100" />
+                    <DataGridTextColumn Header="Gain %" Binding="{Binding GainPercent, TargetNullValue=Unavailable, StringFormat=F2}" Width="90" />
+                    <DataGridTextColumn Header="Close / source" Binding="{Binding PriceStatus}" Width="*" MinWidth="180" />
+                </DataGrid.Columns>
+            </DataGrid>
+            <Button Content="Load selected close" Command="{Binding LoadPriceCommand}" HorizontalAlignment="Left"
+                    Padding="10,5" Margin="0,10,0,3" ToolTip="Load one selected holding's recent EOD data; an uncached Marketstack request uses one request."
+                    ToolTipService.ShowOnDisabled="True" />
+            <TextBlock Text="Loading one uncached Marketstack history page uses one request. Cached prices may be stale."
+                       TextWrapping="Wrap" Foreground="#475569" />
+            <TextBlock Text="Totals by currency" FontWeight="SemiBold" Margin="0,14,0,4" />
+            <TextBlock Text="Market value and gain are unavailable until every holding in that currency has a matching-currency close."
+                       TextWrapping="Wrap" Foreground="#475569" />
+            <DataGrid ItemsSource="{Binding Summaries}" IsReadOnly="True" AutoGenerateColumns="False" Height="140" Margin="0,6,0,0"
+                      ToolTip="Totals are separated by currency and exclude unavailable market valuations." AutomationProperties.Name="Portfolio totals by currency">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Currency" Binding="{Binding Currency}" Width="*" />
+                    <DataGridTextColumn Header="Total cost" Binding="{Binding Cost}" Width="*" />
+                    <DataGridTextColumn Header="Market value" Binding="{Binding MarketValue, TargetNullValue=Unavailable}" Width="*" />
+                    <DataGridTextColumn Header="Gain" Binding="{Binding Gain, TargetNullValue=Unavailable}" Width="*" />
+                    <DataGridTextColumn Header="Unpriced" Binding="{Binding Unpriced}" Width="*" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
